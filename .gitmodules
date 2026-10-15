@@ -1,0 +1,3 @@
+[submodule "external/elastic/detection-rules"]
+	path = external/elastic/detection-rules
+	url = git@github.com:elastic/detection-rules.git
