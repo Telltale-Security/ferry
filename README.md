@@ -1,7 +1,8 @@
 # detection-tooling
 
 Repository-agnostic tooling for validating, comparing, pulling, and deploying
-Elastic detection rules. Rule content stays in separate repositories, while
+Elastic detection rules and capturing Kibana rule states as profiles.
+Rule content stays in separate repositories, while
 this repository owns operational profiles and the deployment workflow.
 
 The CLI builds on the official
@@ -12,7 +13,7 @@ included as a pinned git submodule.
 
 ```text
 detection-tooling/
-├── main.py                        # test, telemetry, deploy, and pull CLI
+├── main.py                        # rule management and profile CLI
 ├── telemetry.py                   # live required-field inspection
 ├── requirements.txt               # Python dependencies
 ├── profiles/
@@ -37,11 +38,32 @@ python -m pip install -r requirements.txt
 
 The requirements install the KQL and Kibana libraries from the pinned submodule
 checkout. The `detection_rules` source is loaded directly from that same
-checkout, avoiding its unpinned Git dependencies and keeping its required
-`eql==0.9.19` version consistent with the bundled KQL parser.
+checkout, avoiding its unpinned Git dependencies and keeping the EQL version
+consistent with the bundled KQL parser.
 
-For deployment and pull operations, use a Kibana API key with sufficient
-Elastic Security rule privileges.
+If an existing virtual environment contains an older standalone
+`detection-rules` installation, remove that installed distribution before
+upgrading this tooling's dependencies:
+
+```bash
+python -m pip uninstall detection-rules
+python -m pip install --upgrade -r requirements.txt
+python -m pip check
+```
+
+For example, an installed `detection-rules 1.6.31` still declares
+`eql==0.9.19`, which conflicts with a newer submodule's KQL parser. Removing
+version pins from `requirements.txt` leaves that old distribution installed.
+The tooling loads `detection_rules` directly from the submodule, so a separate
+installation of the root package is unnecessary.
+
+Unpinned requirements allow pip to select the newest versions compatible with
+the dependencies declared by the bundled libraries. Use
+[`--upgrade`](https://pip.pypa.io/en/stable/cli/pip_install/#cmdoption-U) to update
+packages already installed in the environment.
+
+For Kibana operations, use a Kibana API key with sufficient Elastic Security
+rule privileges. Building a profile only requires permission to read rules.
 
 ## Quick start
 
@@ -89,6 +111,56 @@ ELASTIC_API_KEY=your_base64_encoded_api_key
 selected profile's `rule_dirs`.
 
 ## Commands
+
+### Build a profile from Kibana
+
+`build-profile` reads the enabled and disabled detection rules in the selected
+Kibana space and writes their states as per-rule profile overrides. It includes
+both custom and installed prebuilt rules, using stable `rule_id` values from the
+[list rules API](https://www.elastic.co/docs/api/doc/kibana/operation/operation-findrules).
+
+```bash
+python main.py build-profile \
+  --output profiles/customer.yml \
+  --rules-dir ../detection-rules/rules \
+  --space default
+```
+
+Connection settings use the same `KIBANA_URL`, `ELASTIC_API_KEY`, `KIBANA_SPACE`,
+and `IGNORE_SSL_ERRORS` environment variables as deployment, or the corresponding
+CLI flags. The command only reads Kibana and writes a local YAML file.
+
+The generated profile can be used immediately with `test`, `telemetry`, and
+`deploy`. Repeat `--rules-dir` to include multiple repositories; saved paths are
+relative to the output profile. Rule directories are optional for capturing
+states, but local rule definitions are required to validate or deploy them.
+Rules present only in Kibana are included in the profile and reported when
+local sources are supplied; their definitions can be added separately (`pull`
+supports custom rules).
+
+Use an existing profile as a base to retain its match entries, tuning overrides,
+telemetry settings, and pull destination:
+
+```bash
+python main.py build-profile \
+  --profile profiles/base.yml \
+  --output profiles/customer.yml
+```
+
+For rules returned by Kibana, the captured `enabled` value replaces any existing
+per-rule `enabled` override and takes precedence over match entries. Other
+overrides are preserved. `PROFILE` can also select the base profile. Relative
+source and pull paths are rebased when the output is in another directory.
+
+Local rules absent from Kibana are reported and keep their existing source or
+profile behavior. Add `--disable-missing` to explicitly disable those local
+rules instead. This option requires local sources. Future rules added to the
+repositories keep their source/profile behavior until captured or overridden.
+
+An existing output file requires `--overwrite`, including when refreshing the
+base profile in place. Empty or malformed Kibana results fail without writing
+a profile. The command captures enablement only; query edits, exceptions,
+actions, and other Kibana tuning are not imported.
 
 ### Validate rules
 
@@ -245,6 +317,9 @@ for an annotated template.
 ## CLI reference
 
 ```text
+python main.py build-profile --output PATH [--profile PATH] [--rules-dir PATH ...]
+                             [--kibana-url URL] [--api-key KEY] [--space SPACE]
+                             [--disable-missing] [--overwrite] [--ignore-ssl-errors]
 python main.py test   [--profile PATH] [--rules-dir PATH ...]
 python main.py telemetry [--profile PATH] [--rules-dir PATH ...]
                          [--elasticsearch-url URL | --cloud-id ID]
@@ -263,8 +338,47 @@ python main.py pull   [--profile PATH] [--rules-dir PATH ...]
 
 ## Updating the Elastic dependency
 
+Run these commands from the `detection-tooling` root. Update the submodule to
+the latest upstream revision:
+
 ```bash
-git submodule update --remote external/elastic/detection-rules
-git add external/elastic/detection-rules
-git commit -m "Update elastic/detection-rules submodule"
+git submodule update --init --remote --checkout external/elastic/detection-rules
 ```
+
+`--remote` fetches upstream updates. Without it, `git submodule update` restores
+the revision already pinned by this repository. See the
+[Git submodule documentation](https://git-scm.com/docs/git-submodule#Documentation/git-submodule.txt---remote).
+
+This updates both Elastic's rule content and its Python library. With your
+virtual environment active, refresh dependencies and validate the rules:
+
+```bash
+python -m pip install --upgrade -r requirements.txt
+python -m pip check
+python main.py test --rules-dir external/elastic/detection-rules/rules
+```
+
+If upstream changes its dependencies, update `requirements.txt` to match the
+requirements of the selected submodule revision before validating.
+
+The rule files can be used directly from the submodule. For a profile saved
+under `profiles/`, configure the source relative to that profile:
+
+```yaml
+rule_dirs:
+  - ../external/elastic/detection-rules/rules
+```
+
+After validation, record the new submodule revision in this repository so
+other checkouts use the same revision:
+
+```bash
+git add external/elastic/detection-rules
+git commit -m "Update Elastic detection rules"
+```
+
+Existing profile overrides continue to apply by `rule_id`. Newly added rules
+follow their source defaults unless the profile overrides them.
+
+The CLI's `python main.py pull` command retrieves custom rules from Kibana.
+Upstream submodule updates use Git.

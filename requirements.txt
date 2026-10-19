@@ -1,30 +1,30 @@
 # Install the libraries bundled at the pinned detection-rules submodule commit.
 # Installing the submodule root with pip would follow its unpinned Git references
-# and combine this checkout's eql==0.9.19 with a newer, incompatible KQL package.
+# and combine this checkout's EQL version with an incompatible KQL package.
 -e ./external/elastic/detection-rules/lib/kql
 -e ./external/elastic/detection-rules/lib/kibana
 
-# Runtime dependencies mirrored from the pinned detection-rules 1.6.31 metadata.
-Click~=8.3.0
-elasticsearch~=8.12.1
-jsl==0.2.4
-jsonschema>=4.21.1
-marko==2.2.1
-marshmallow-dataclass==8.7.1
-marshmallow-jsonschema~=0.13.0
-marshmallow-union~=0.1.15
-marshmallow~=3.26.1
-pywin32; platform_system == "Windows"
-pytoml==0.1.21
-PyYAML~=6.0.1
-requests~=2.31.0
-toml==0.10.2
-typing-inspect==0.9.0
-typing-extensions>=4.12
-XlsxWriter~=3.2.0
-semver==3.0.4
-PyGithub==2.8.1
-setuptools==78.1.1
+# Runtime dependencies for the pinned detection-rules source.
+Click
+elasticsearch
+detection-rules-esql-py
+jsl
+jsonschema
+marko
+marshmallow-dataclass
+marshmallow-jsonschema
+marshmallow-union
+marshmallow
+pytoml
+PyYAML
+requests
+toml
+typing-inspect
+typing-extensions
+XlsxWriter
+semver
+PyGithub
+setuptools
 
 # detection-tooling dependency.
 python-dotenv

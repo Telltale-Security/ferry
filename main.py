@@ -1,8 +1,10 @@
 """Repository-agnostic detection rule manager."""
 
 import argparse
+import copy
 import os
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -259,7 +261,7 @@ def _apply_profile(
 
 
 # ---------------------------------------------------------------------------
-# test subcommand
+# Profile selection
 # ---------------------------------------------------------------------------
 def _get_profile(args: argparse.Namespace) -> Profile | None:
     """Resolve profile from --profile arg or PROFILE env var."""
@@ -277,6 +279,163 @@ def _get_profile(args: argparse.Namespace) -> Profile | None:
     return profile
 
 
+# ---------------------------------------------------------------------------
+# build-profile subcommand
+# ---------------------------------------------------------------------------
+def _load_kibana_rule_states(kibana: Any) -> dict[str, bool]:
+    """Read enablement for all installed rules, including prebuilt rules."""
+    from kibana import RuleResource
+
+    states: dict[str, bool] = {}
+    with kibana:
+        resources = RuleResource.find(per_page=100)
+        for resource in resources:
+            rule_id = resource.get("rule_id")
+            if not isinstance(rule_id, str) or not rule_id.strip():
+                raise ValueError("Kibana returned a rule without a valid rule_id")
+            if rule_id in states:
+                raise ValueError(f"Kibana returned duplicate rule_id: {rule_id}")
+            enabled = resource.get("enabled")
+            if not isinstance(enabled, bool):
+                raise ValueError(f"Kibana rule {rule_id} has no boolean enabled state")
+            states[rule_id] = enabled
+        total = getattr(resources, "total", None)
+        if isinstance(total, int) and len(states) != total:
+            raise ValueError(
+                f"Incomplete Kibana rule snapshot: expected {total} rules, received {len(states)}"
+            )
+    if not states:
+        raise ValueError("Kibana returned no detection rules; no profile was written")
+    return states
+
+
+def _write_profile(path: Path, data: dict[str, Any], *, overwrite: bool) -> None:
+    """Publish a complete YAML file without truncating an existing profile."""
+    content = (
+        "# Generated from Kibana detection rule enablement.\n"
+        "# Per-rule enabled overrides take precedence over match entries.\n"
+        + yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent,
+            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+        ) as stream:
+            temporary_path = Path(stream.name)
+            stream.write(content)
+        if overwrite:
+            os.replace(temporary_path, path)
+        else:
+            # Linking also refuses an existing destination created during the fetch.
+            os.link(temporary_path, path)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
+
+
+def cmd_build_profile(args: argparse.Namespace) -> None:
+    """Capture Kibana's enabled/disabled rule choices as profile overrides."""
+    output = _resolve_path(args.output, Path.cwd())
+    if output.exists() and not args.overwrite:
+        print(
+            f"ERROR: output already exists: {output}; use --overwrite to replace it",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if output.is_dir():
+        print(f"ERROR: output is a directory: {output}", file=sys.stderr)
+        sys.exit(1)
+
+    kibana_url = args.kibana_url or os.environ.get("KIBANA_URL")
+    api_key = args.api_key or os.environ.get("ELASTIC_API_KEY")
+    space = args.space or os.environ.get("KIBANA_SPACE")
+    if not kibana_url:
+        print("ERROR: --kibana-url or KIBANA_URL environment variable is required", file=sys.stderr)
+        sys.exit(1)
+    if not api_key:
+        print("ERROR: --api-key or ELASTIC_API_KEY environment variable is required", file=sys.stderr)
+        sys.exit(1)
+
+    profile = _get_profile(args)
+    has_sources = bool(
+        args.rule_dirs
+        or os.environ.get("RULE_DIRS", "").strip()
+        or (profile and profile.data.get("rule_dirs"))
+    )
+    if args.disable_missing and not has_sources:
+        print("ERROR: --disable-missing requires local rule directories", file=sys.stderr)
+        sys.exit(1)
+    rule_dirs = _resolve_dirs(args, profile) if has_sources else []
+    local_ids = {rule.id for rule in _load_rules(rule_dirs)} if has_sources else set()
+
+    from detection_rules.misc import get_kibana_client
+
+    ignore_ssl = args.ignore_ssl_errors or os.environ.get(
+        "IGNORE_SSL_ERRORS", ""
+    ).strip() in ("1", "true")
+    print(f"Loading detection rule states from Kibana (space: {space or 'default'}) ...")
+    try:
+        kibana = get_kibana_client(
+            api_key=api_key, kibana_url=kibana_url, space=space,
+            ignore_ssl_errors=ignore_ssl,
+        )
+        states = _load_kibana_rule_states(kibana)
+    except Exception as exc:
+        print(f"ERROR: could not read Kibana rule states: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    data = copy.deepcopy(profile.data) if profile else {}
+    if has_sources:
+        data["rule_dirs"] = [os.path.relpath(path, output.parent) for path in rule_dirs]
+    if profile and data.get("pull_directory"):
+        pull_directory = _resolve_path(data["pull_directory"], profile.path.parent)
+        data["pull_directory"] = os.path.relpath(pull_directory, output.parent)
+
+    missing_ids = local_ids - states.keys()
+    overrides = data.get("rules") or {}
+    captured_states = dict(states)
+    if args.disable_missing:
+        captured_states.update(dict.fromkeys(missing_ids, False))
+    for rule_id, enabled in sorted(captured_states.items()):
+        existing = overrides.get(rule_id, {})
+        if not isinstance(existing, dict):
+            print(f"ERROR: profile overrides for {rule_id} must be a mapping", file=sys.stderr)
+            sys.exit(1)
+        overrides[rule_id] = {**existing, "enabled": enabled}
+    data["rules"] = dict(sorted(overrides.items()))
+
+    try:
+        _write_profile(output, data, overwrite=args.overwrite)
+    except OSError as exc:
+        print(f"ERROR: could not write profile: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    enabled_count = sum(states.values())
+    print(
+        f"Captured {len(states)} Kibana rule(s): {enabled_count} enabled, "
+        f"{len(states) - enabled_count} disabled"
+    )
+    if has_sources:
+        remote_only = states.keys() - local_ids
+        print(f"Matched {len(states.keys() & local_ids)} rule(s) to local sources")
+        if remote_only:
+            print(
+                f"WARNING: {len(remote_only)} Kibana rule(s) are absent from local sources; "
+                "their states are saved but deployment requires their rule definitions."
+            )
+        if missing_ids:
+            behavior = "disabled in the profile" if args.disable_missing else "left unchanged"
+            print(f"Local-only rules: {len(missing_ids)} absent from Kibana; {behavior}.")
+    else:
+        print("No local sources configured; supply --rules-dir when using this profile.")
+    print(f"Profile written to {output}")
+
+
+# ---------------------------------------------------------------------------
+# test subcommand
+# ---------------------------------------------------------------------------
 def cmd_test(args: argparse.Namespace) -> None:
     """Validate all rules (schema + query validation)."""
     profile = _get_profile(args)
@@ -955,6 +1114,30 @@ def main() -> None:
         "--rules-dir", dest="rule_dirs", action="append", help=rules_help
     )
 
+    # --- build-profile ---
+    build_profile_parser = sub.add_parser(
+        "build-profile", help="Build a profile from Kibana rule enabled/disabled states"
+    )
+    build_profile_parser.add_argument("--output", required=True, help="Destination YAML profile")
+    build_profile_parser.add_argument("--profile", help=profile_help)
+    build_profile_parser.add_argument(
+        "--rules-dir", dest="rule_dirs", action="append", help=rules_help
+    )
+    build_profile_parser.add_argument("--kibana-url", help="Kibana URL (or set KIBANA_URL)")
+    build_profile_parser.add_argument("--api-key", help="Kibana API key (or set ELASTIC_API_KEY)")
+    build_profile_parser.add_argument("--space", help="Kibana space (or set KIBANA_SPACE)")
+    build_profile_parser.add_argument(
+        "--disable-missing", action="store_true",
+        help="Disable local rules absent from Kibana (default: leave them unchanged)",
+    )
+    build_profile_parser.add_argument(
+        "--overwrite", action="store_true", help="Replace an existing output profile",
+    )
+    build_profile_parser.add_argument(
+        "--ignore-ssl-errors", action="store_true",
+        help="Ignore SSL certificate errors (or set IGNORE_SSL_ERRORS=1)",
+    )
+
     # --- telemetry ---
     telemetry_parser = sub.add_parser(
         "telemetry", help="Validate required fields against recent telemetry"
@@ -1055,6 +1238,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.command == "test":
         cmd_test(args)
+    elif args.command == "build-profile":
+        cmd_build_profile(args)
     elif args.command == "telemetry":
         cmd_telemetry(args)
     elif args.command == "deploy":
