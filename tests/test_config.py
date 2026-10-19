@@ -1,0 +1,115 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from detection_tooling import ToolError, config as config_module
+from detection_tooling.config import load_config
+
+
+class ConfigTests(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.first = self.root / "repos" / "first" / "rules"
+        self.second = self.root / "repos" / "second" / "rules"
+        self.first.mkdir(parents=True)
+        self.second.mkdir(parents=True)
+        self.config_dir = self.root / "environments"
+        self.config_dir.mkdir()
+        # Never pick up the developer's own config.yml or environment.
+        patcher = patch.object(config_module, "DEFAULT_CONFIG", self.root / "absent.yml")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        environment = patch.dict(os.environ, {}, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
+
+    def write(self, text: str) -> Path:
+        path = self.config_dir / "acme.yml"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_paths_are_relative_to_the_config_file(self) -> None:
+        path = self.write(
+            "rule_dirs:\n  - ../repos/first/rules\n  - ../repos/second/rules\n  - ../repos/first/rules\n"
+            "pull_directory: ../repos/first/rules/pulled\n"
+            "profile: ../profiles/acme.yml\n"
+        )
+        config = load_config(str(path))
+        self.assertEqual(config.path, path)
+        self.assertEqual(config.rule_dirs, (self.first, self.second))
+        self.assertEqual(config.pull_directory, self.first / "pulled")
+        self.assertEqual(config.profile, self.root / "profiles" / "acme.yml")
+
+    def test_cli_paths_replace_config_values_and_resolve_from_the_working_directory(self) -> None:
+        path = self.write("rule_dirs: [../repos/first/rules]\nprofile: ../profiles/acme.yml\n")
+        with patch.object(Path, "cwd", return_value=self.root / "repos"):
+            config = load_config(str(path), rule_dirs=["second/rules"], profile="other.yml")
+        self.assertEqual(config.rule_dirs, (self.second,))
+        self.assertEqual(config.profile, self.root / "repos" / "other.yml")
+
+    def test_config_values_win_over_the_environment(self) -> None:
+        os.environ.update({
+            "KIBANA_URL": "https://from-env:5601",
+            "KIBANA_SPACE": "env-space",
+            "ELASTICSEARCH_URL": "https://es-from-env:9200",
+            "IGNORE_SSL_ERRORS": "1",
+            "ELASTIC_API_KEY": "default-key",
+            "ACME_API_KEY": "acme-key",
+        })
+        path = self.write(
+            "kibana:\n  url: https://acme:5601\n"
+            "api_key_env: ACME_API_KEY\n"
+            "ignore_ssl_errors: false\n"
+        )
+        config = load_config(str(path))
+        self.assertEqual(config.kibana_url, "https://acme:5601")
+        self.assertEqual(config.api_key, "acme-key")
+        self.assertFalse(config.ignore_ssl_errors)
+        # The environment fills in what the file leaves out.
+        self.assertEqual(config.kibana_space, "env-space")
+        self.assertEqual(config.elasticsearch_url, "https://es-from-env:9200")
+
+    def test_runs_without_a_config_file(self) -> None:
+        os.environ["KIBANA_URL"] = "https://from-env:5601"
+        config = load_config()
+        self.assertIsNone(config.path)
+        self.assertEqual(config.rule_dirs, ())
+        self.assertEqual(config.kibana_url, "https://from-env:5601")
+        self.assertEqual(config.telemetry.lookback, "24h")
+        with self.assertRaisesRegex(ToolError, "no rule directories configured"):
+            config.require_rule_dirs()
+        with self.assertRaisesRegex(ToolError, "set ELASTIC_API_KEY"):
+            config.require_api_key()
+
+    def test_default_config_is_used_when_present(self) -> None:
+        path = self.write("telemetry:\n  lookback: 7d\n  fallback_index_patterns: [logs-*]\n")
+        with patch.object(config_module, "DEFAULT_CONFIG", path):
+            config = load_config()
+        self.assertEqual(config.path, path)
+        self.assertEqual(config.telemetry.lookback, "7d")
+        self.assertEqual(config.telemetry.fallback_index_patterns, ("logs-*",))
+
+    def test_rejects_invalid_configs(self) -> None:
+        cases = [
+            ("rules: {}\n", "unknown config key"),
+            ("kibana:\n  api_key: secret\n", "unknown kibana key"),
+            ("kibana: https://acme\n", "kibana must be a mapping"),
+            ("rule_dirs: ../repos/first/rules\n", "rule_dirs must be a list"),
+            ("rule_dirs: [../missing]\n", "rule directories do not exist"),
+            ("ignore_ssl_errors: yes please\n", "ignore_ssl_errors must be true or false"),
+            ("telemetry:\n  fallback_index_patterns: logs-*\n", "fallback_index_patterns must be a list"),
+            ("- not a mapping\n", "must be a mapping"),
+        ]
+        for text, message in cases:
+            with self.subTest(text=text), self.assertRaisesRegex(ToolError, message):
+                load_config(str(self.write(text)))
+        with self.assertRaisesRegex(ToolError, "config file not found"):
+            load_config(str(self.root / "missing.yml"))
+
+
+if __name__ == "__main__":
+    unittest.main()

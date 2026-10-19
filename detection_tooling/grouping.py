@@ -18,8 +18,12 @@ and tag counts, an opaque rule ID counts more, and tags from incidental
 families (``Noise``, ``Vuln``, ...) count extra.
 """
 
+import copy
 from dataclasses import dataclass
 from functools import cached_property
+from typing import Any
+
+from .profiles import apply_profile
 
 # Families in the order a reader would scope a policy. Earlier families win
 # ties between tags that select the same rules, e.g. OS: Linux over
@@ -415,6 +419,82 @@ def group_rule_states(
         if errors & (1 << index)
     }
     return default, matches, exceptions
+
+
+def group_profile(
+    data: dict[str, Any],
+    catalog: dict[str, dict[str, Any]],
+    captured_states: dict[str, bool],
+) -> tuple[dict[str, Any], bool | None, list[dict[str, Any]], int]:
+    """Replace captured enablement overrides with equivalent tag categories.
+
+    ``data`` holds an explicit enabled override for every captured rule.
+    Returns the grouped profile, the generated default state (or None), the
+    generated match entries, and the number of individual enabled overrides
+    that remain. Raises ValueError if grouping would change any rule.
+    """
+    rule_ids = list(catalog)
+    expected = copy.deepcopy(list(catalog.values()))
+    apply_profile(expected, data)
+    desired = {
+        rule_id: rule.get("enabled") is not False
+        for rule_id, rule in zip(rule_ids, expected, strict=True)
+    }
+
+    # Generated matches run after the base defaults and matches but before
+    # per-rule tuning. Use the tags visible at precisely that point, including
+    # tags_append edits. A generated default runs before the base matches, so
+    # it only reaches rules they leave unassigned.
+    base_defaults = data.get("defaults") or {}
+    before_groups = copy.deepcopy(list(catalog.values()))
+    for rule in before_groups:
+        rule.pop("enabled", None)
+    apply_profile(before_groups, {"defaults": base_defaults, "match": data.get("match")})
+    rule_tags: dict[str, frozenset[str]] = {}
+    for rule_id, rule in zip(rule_ids, before_groups, strict=True):
+        tags = rule.get("tags")
+        rule_tags[rule_id] = frozenset(
+            tag for tag in tags if isinstance(tag, str)
+        ) if isinstance(tags, list) else frozenset()
+    default, matches, exceptions = group_rule_states(
+        rule_tags,
+        {rule_id: desired[rule_id] for rule_id in captured_states},
+        {rule_id: enabled for rule_id, enabled in desired.items() if rule_id not in captured_states},
+        {
+            rule_id: rule["enabled"]
+            for rule_id, rule in zip(rule_ids, before_groups, strict=True)
+            if isinstance(rule.get("enabled"), bool)
+        },
+        # An existing default is preserved like the base match entries.
+        allow_default="enabled" not in base_defaults,
+    )
+
+    grouped = copy.deepcopy(data)
+    overrides = grouped["rules"]
+    for rule_id in captured_states:
+        overrides[rule_id].pop("enabled", None)
+        if not overrides[rule_id]:
+            del overrides[rule_id]
+    for rule_id, enabled in exceptions.items():
+        overrides.setdefault(rule_id, {})["enabled"] = enabled
+    grouped["rules"] = dict(sorted(overrides.items()))
+    if default is not None:
+        grouped["defaults"] = {**base_defaults, "enabled": default}
+    if matches:
+        grouped["match"] = (grouped.get("match") or []) + matches
+    # Write the policy from broad to specific: defaults, matches, exceptions.
+    order = {"defaults": 1, "match": 2, "rules": 3}
+    grouped = {key: grouped[key] for key in sorted(grouped, key=lambda key: order.get(key, 0))}
+
+    actual = copy.deepcopy(list(catalog.values()))
+    apply_profile(actual, grouped)
+    for rule_id, before, after in zip(rule_ids, expected, actual, strict=True):
+        before_enabled = before.pop("enabled", True) is not False
+        after_enabled = after.pop("enabled", True) is not False
+        if before_enabled != after_enabled or before != after:
+            raise ValueError(f"grouping changed effective rule {rule_id}; no profile was written")
+    exception_count = sum(isinstance(overrides.get("enabled"), bool) for overrides in grouped["rules"].values())
+    return grouped, default, matches, exception_count
 
 
 def describe_where(where: dict) -> str:

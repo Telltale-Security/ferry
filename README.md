@@ -1,33 +1,43 @@
 # detection-tooling
 
-Repository-agnostic tooling for validating, comparing, pulling, and deploying
-Elastic detection rules and capturing Kibana rule states as profiles.
-Rule content stays in separate repositories, while
-this repository owns operational profiles and the deployment workflow.
+Tooling for managing Elastic detection rules across repositories and Kibana
+spaces:
+- **Build a profile** from Kibana: which rules are enabled or disabled, and how they are tuned.
+- **Sync** local rules with Kibana: pull new custom rules, and push rules with a profile applied.
+- **Validate** rules, both their schema and queries and the live telemetry they need.
 
-The CLI builds on the official
-[`elastic/detection-rules`](https://github.com/elastic/detection-rules) library,
-included as a pinned git submodule.
+Rule content stays in separate repositories. The
+scripts build on the official
+[`elastic/detection-rules`](https://github.com/elastic/detection-rules)
+library, included as a pinned git submodule.
 
 ## Repository structure
 
 ```text
 detection-tooling/
-├── main.py                        # rule management and profile CLI
-├── profile_grouping.py            # category and exception inference
-├── telemetry.py                   # live required-field inspection
-├── requirements.txt               # Python dependencies
+├── build_profile.py        # build a profile from Kibana's rule states
+├── sync.py                 # sync.py pull | sync.py push
+├── validate.py             # validate.py rules | validate.py telemetry
+├── config.example.yml      # environment config template
 ├── profiles/
-│   └── example.yml                # multi-repository profile example
+│   └── example.yml         # annotated profile template
+├── detection_tooling/      # shared code used by the scripts
+│   ├── config.py           # environment config loading
+│   ├── profiles.py         # profile format, validation and application
+│   ├── grouping.py         # turns rule states into category matches
+│   ├── rules.py            # local rule loading (cached, parallel) and comparison
+│   ├── diff.py             # readable field changes for push
+│   ├── review.py           # changelog viewer and per-run logs
+│   ├── elastic.py          # Kibana and Elasticsearch access
+│   └── telemetry.py        # required-field checks
 └── external/elastic/
-    └── detection-rules/           # official Elastic library submodule
+    └── detection-rules/    # official Elastic library submodule
 ```
 
 ## Setup
 
 Python 3.12 and a recursive clone are recommended. The pinned Elastic toolchain
-only advertises and builds with Python 3.12; newer interpreters may not be
-supported by all of its dependencies:
+only advertises and builds with Python 3.12:
 
 ```bash
 git submodule update --init --recursive
@@ -38,378 +48,363 @@ python -m pip install -r requirements.txt
 ```
 
 The requirements install the KQL and Kibana libraries from the pinned submodule
-checkout. The `detection_rules` source is loaded directly from that same
-checkout, avoiding its unpinned Git dependencies and keeping the EQL version
-consistent with the bundled KQL parser.
+checkout, and the scripts load `detection_rules` straight from that checkout.
+If an older standalone `detection-rules` distribution is installed in the
+environment, remove it first (`python -m pip uninstall detection-rules`) so its
+pinned EQL version does not conflict with the submodule's KQL parser.
 
-If an existing virtual environment contains an older standalone
-`detection-rules` installation, remove that installed distribution before
-upgrading this tooling's dependencies:
+Interactive push reviews use `less`; make sure it is installed.
 
-```bash
-python -m pip uninstall detection-rules
-python -m pip install --upgrade -r requirements.txt
-python -m pip check
-```
+Use a Kibana API key with Elastic Security rule privileges. Building a profile
+and `sync.py push --dry-run` only need permission to read rules.
 
-For example, an installed `detection-rules 1.6.31` still declares
-`eql==0.9.19`, which conflicts with a newer submodule's KQL parser. Removing
-version pins from `requirements.txt` leaves that old distribution installed.
-The tooling loads `detection_rules` directly from the submodule, so a separate
-installation of the root package is unnecessary.
+## Configuration
 
-Unpinned requirements allow pip to select the newest versions compatible with
-the dependencies declared by the bundled libraries. Use
-[`--upgrade`](https://pip.pypa.io/en/stable/cli/pip_install/#cmdoption-U) to update
-packages already installed in the environment.
+Two kinds of files drive the scripts:
 
-For Kibana operations, use a Kibana API key with sufficient Elastic Security
-rule privileges. Building a profile only requires permission to read rules.
+| File | Holds | Example |
+|---|---|---|
+| Environment config | Rule directories, pull directory, default profile, Kibana/Elasticsearch connection, telemetry settings | `config.yml`, `environments/acme.yml` |
+| Profile | Which rules to enable and how to tune them | `profiles/acme.yml` |
 
-## Quick start
-
-Profiles are the recommended interface because they keep a deployment's rule
-sources and overrides together:
+Start from the template:
 
 ```bash
-python main.py test --profile profiles/example.yml
-python main.py telemetry --profile profiles/example.yml
-python main.py deploy --profile profiles/example.yml
-python main.py pull --profile profiles/example.yml
+cp config.example.yml config.yml
 ```
 
-For an ad hoc run, pass one or more rule directories directly. Repeating
-`--rules-dir` combines content from multiple repositories:
+`config.yml` next to the scripts is used by default. For several
+environments, keep one config per environment and pick it with `--config`:
 
 ```bash
-python main.py test \
-  --rules-dir ../detection-rules/rules \
-  --rules-dir ../another-detection-rules/rules
+python sync.py push --config environments/acme.yml
 ```
 
-CLI paths are resolved from the current working directory. Paths stored in a
-profile are resolved from the directory containing that profile, which makes a
-profile portable with the repository.
-
-## Environment variables
-
-Create `.env` in the `detection-tooling` root if desired; it is gitignored and
-loaded automatically:
-
-```env
-KIBANA_URL=https://your-kibana:5601
-ELASTIC_API_KEY=your_base64_encoded_api_key
-# ELASTICSEARCH_URL=https://your-elasticsearch:9200
-# ELASTIC_CLOUD_ID=deployment-name:base64-data
-# KIBANA_SPACE=default
-# IGNORE_SSL_ERRORS=1
-# PROFILE=profiles/customer.yml
-# RULE_DIRS=../rules-one/rules:../rules-two/rules
-```
-
-`RULE_DIRS` uses the operating system path separator (`:` on Linux/macOS and
-`;` on Windows). Source precedence is `--rules-dir`, then `RULE_DIRS`, then the
-selected profile's `rule_dirs`.
-
-## Commands
-
-### Build a profile from Kibana
-
-`build-profile` reads the enabled and disabled detection rules in the selected
-Kibana space and summarizes their states as category matches and individual
-exceptions. It includes both custom and installed prebuilt rules, using stable
-`rule_id` values from the
-[list rules API](https://www.elastic.co/docs/api/doc/kibana/operation/operation-findrules).
-
-```bash
-python main.py build-profile \
-  --output profiles/customer.yml
-```
-
-Connection settings use the same `KIBANA_URL`, `ELASTIC_API_KEY`, `KIBANA_SPACE`,
-and `IGNORE_SSL_ERRORS` environment variables as deployment, or the corresponding
-CLI flags. The command only reads Kibana and writes a local YAML file.
-
-Grouping is automatic. The builder describes the captured states as an ordered
-policy, using the rules' tags as categories:
-
-1. Optionally, a default state for every rule, written as `defaults`.
-2. Category entries, broad categories first and narrower refinements after
-   them. A category is a single tag or two tags from different families, such
-   as `OS: Windows` with `Tactic: Discovery`. Entries with the same state and
-   tags from one family share a `tags_contain_any` list.
-3. Individual overrides for rules that no category explains cheaply.
-
-For example, a deployment that enables only Linux and Windows rules, plus one
-other rule, becomes:
+`config.yml`, `environments/` and everything in `profiles/` except the example
+are gitignored.
 
 ```yaml
-defaults:
-  enabled: false
-match:
-  - where:
-      tags_contain_any: ["OS: Linux", "OS: Windows"]
-    set:
-      enabled: true
-rules:
-  specific-rule-id:  # Endpoint Security (Elastic Defend)
-    enabled: true
-```
-
-Each per-rule override is followed by a comment with the rule's name, taken
-from the local definition when available and otherwise from Kibana. Comments
-are not part of the profile data; a later `--overwrite` regenerates them.
-
-Refinements layer on top of broader entries. A later entry such as
-`tags_contain_all: ["OS: Windows", "Tactic: Discovery"]` with
-`enabled: false` disables the Windows Discovery rules again.
-
-The builder prefers uniform categories over broad, mixed ones, and tag families
-in this order: `OS`, `Platform`, `Domain`, `Data Source`, `Use Case`,
-`Rule Type`, `Tactic`, `Profile`, `Service`, `Promotion`, then custom tags.
-Descriptive families (`Threat`, `Noise`, `Performance`, `Vuln`, and
-`Mitre Atlas`) only form categories for larger groups. `Resources` tags and
-internal `__` tags are never used. The command prints the generated default and
-entries in plain language.
-
-Grouping is a deterministic heuristic; it does not guarantee the shortest
-possible profile. Before writing, the builder applies the result and verifies
-the effective state of every captured rule and every known local rule,
-including local-only rules.
-
-Add `--no-group` to retain one explicit enabled/disabled override per captured
-rule. Grouped profiles also govern future rules: rules whose tags match a
-generated category follow it, and a generated default applies to every other
-rule, including rules from repositories added later. Individual snapshots only capture the known rule IDs.
-
-The generated profile can be used immediately with `test`, `telemetry`, and
-`deploy`. Repeat `--rules-dir` to include multiple repositories; saved paths are
-relative to the output profile. Rule directories are optional for capturing
-states, but local rule definitions are required to validate or deploy them.
-When local sources are supplied, grouping uses the local tags for matching rule
-IDs so the resulting categories work with the definitions that will be deployed.
-With no local sources, grouping uses the tags returned by Kibana.
-Rules present only in Kibana are included in the profile and reported when
-local sources are supplied; their definitions can be added separately (`pull`
-supports custom rules).
-
-Use an existing profile as a base to retain its match entries, tuning overrides,
-telemetry settings, and pull destination:
-
-```bash
-python main.py build-profile \
-  --profile profiles/base.yml \
-  --output profiles/customer.yml
-```
-
-For rules returned by Kibana, the captured `enabled` value replaces any existing
-per-rule `enabled` override. The grouped result preserves the captured state
-using existing category entries, additional category entries, or individual
-exceptions. Other overrides, the existing match entries, and an existing
-`defaults` state are preserved. A generated default is only added when the base
-profile has none; it runs before the existing match entries, so their
-assignments remain in effect.
-`PROFILE` can also select the base profile. Relative source and pull paths are
-rebased when the output is in another directory.
-
-Local rules absent from Kibana are reported and keep their existing source or
-profile behavior. Preserving that behavior can require extra category entries
-or overrides when it differs from the captured policy. Add `--disable-missing`
-to explicitly disable those local rules instead. This option requires local
-sources. Future rules added to the
-repositories follow the profile's category matches and any applicable per-rule
-overrides, or their source defaults when no enablement override matches.
-
-An existing output file requires `--overwrite`, including when refreshing the
-base profile in place. Empty or malformed Kibana results fail without writing
-a profile. The command captures enablement only; query edits, exceptions,
-actions, and other Kibana tuning are not imported.
-
-### Validate rules
-
-`test` loads all configured rule directories and runs the Elastic schema and
-query validators:
-
-```bash
-python main.py test --profile profiles/example.yml
-```
-
-When a profile is selected, the command also reports how many rules its
-overrides would modify or disable. Validation still runs against the source
-TOML; profiles never rewrite rule files.
-
-### Validate telemetry
-
-`telemetry` checks the `required_fields` metadata of every enabled rule against
-live Elasticsearch. When neither a profile nor rule directories are supplied,
-the command loads all currently enabled detection rules from Kibana:
-
-```bash
-python main.py telemetry \
-  --kibana-url https://your-kibana:5601 \
-  --elasticsearch-url https://your-elasticsearch:9200 \
-  --api-key YOUR_API_KEY
-```
-
-The same API key is used for Kibana and Elasticsearch. `KIBANA_URL`,
-`ELASTICSEARCH_URL`, `ELASTIC_API_KEY`, and optionally `KIBANA_SPACE` can be set
-in `.env`, so the active-rule check can be run as simply as:
-
-```bash
-python main.py telemetry
-```
-
-Rule source precedence is `--rules-dir`, then `RULE_DIRS`, then a selected
-profile's `rule_dirs`, then enabled Kibana rules. Supplying any local rule source
-keeps the validation local and does not query Kibana for rule definitions.
-
-When a profile is supplied, its overrides determine the effective enabled rule
-set. Disabled rules do not affect the exit status, but the command also inspects
-them and warns when a disabled rule's required telemetry is fully available.
-
-A field is available only when it is mapped with exactly the declared type and
-at least one document containing the field exists inside the observation
-window. The default window is `24h`. Configure another duration and fallback
-indices for rules without `index` metadata in the profile:
-
-```yaml
+rule_dirs:                       # relative to the config file
+  - external/elastic/detection-rules/rules
+  - ../detection-rules/rules
+pull_directory: ../detection-rules/rules/pulled
+profile: profiles/acme.yml       # used when --profile is not given
+kibana:
+  url: https://acme-kibana:5601
+  space: default
+elasticsearch:
+  url: https://acme-es:9200
+api_key_env: ACME_ELASTIC_API_KEY  # default: ELASTIC_API_KEY
 telemetry:
-  fallback_index_patterns:
-    - logs-*
-  lookback: 7d
+  fallback_index_patterns: [logs-*]
+  lookback: 24h
   timestamp_field: "@timestamp"
 ```
 
-Use `--fallback-index-pattern`, `--lookback`, and `--timestamp-field` for ad hoc
-overrides. Empty or malformed `required_fields` metadata is reported as
-`unknown`, not as successful telemetry coverage. The command exits non-zero for
-both unavailable and unknown rules, making it safe to use as a deployment gate.
+API keys are never stored in the config. They come from the environment or
+from `.env` next to the scripts (gitignored, loaded automatically):
 
-### Deploy rules
-
-`deploy` applies the selected profile in memory and imports rules into Kibana in
-batches of 100:
-
-```bash
-python main.py deploy --profile profiles/customer.yml
+```env
+ELASTIC_API_KEY=your_base64_encoded_api_key
+ACME_ELASTIC_API_KEY=another_key
+# Used when the config file leaves them out:
+KIBANA_URL=https://your-kibana:5601
+# KIBANA_SPACE=default
+# ELASTICSEARCH_URL=https://your-elasticsearch:9200
+# ELASTIC_CLOUD_ID=deployment-name:base64-data
+# IGNORE_SSL_ERRORS=1
 ```
 
-Existing custom rules are listed before import. In an interactive terminal the
-CLI asks for confirmation; use `--overwrite` for a deliberate non-interactive
-deployment:
+Values in the config file win over environment variables, which only fill in
+what the file leaves out. This way, switching `--config` can never reach
+another environment's Kibana through a leftover variable. The same API key is
+used for Kibana and Elasticsearch.
 
-```bash
-python main.py deploy --profile profiles/customer.yml --overwrite
-```
+Every script also accepts `--profile PATH` and `--rules-dir PATH` (repeatable)
+to override the config for one run. These paths are relative to the current
+directory.
 
-Connection settings can also be supplied explicitly:
+## Loading rules
 
-```bash
-python main.py deploy \
-  --profile profiles/customer.yml \
-  --kibana-url https://your-kibana:5601 \
-  --api-key YOUR_API_KEY \
-  --space default \
-  --ignore-ssl-errors
-```
+Loading a rule parses and validates its query with Elastic's library, which is
+slow, especially for ES|QL rules. Two things keep runs fast:
 
-### Compare and pull rules
+- **Cache:** loaded rules are stored in `.cache/rules/` (gitignored), keyed by
+  each rule file's content. The next run only parses new or changed files, so
+  loading 2,000 unchanged rules takes well under a second.
+- **Parallel parsing:** uncached files are parsed by up to 8 worker processes,
+  fewer when free memory is low (each needs about 1 GB). A full load of the
+  Elastic rules takes about 30 seconds instead of almost two minutes.
 
-`pull` exports Kibana custom rules and compares them to every configured local
-source. It reports new, changed, unchanged, and local-only rules. Changed local
-rules are never overwritten; selected Kibana-only rules are added as TOML:
-
-```bash
-python main.py pull --profile profiles/customer.yml
-```
-
-The output directory is selected in this order:
-
-1. `--directory`
-2. the profile's `pull_directory`
-3. `<rules-dir>/pulled` when exactly one rule directory is configured
-
-With multiple sources, an explicit `pull_directory` or `--directory` is
-required. Use `--yes` to add every new rule without an interactive selection.
+A cache file belongs to one exact version of the Elastic library: the
+submodule's files, the installed Python packages and any `DR_*` settings. When
+any of these changes, the next run builds a fresh cache, and the cache files
+of older versions are cleaned up automatically. Pass `--no-cache` to any
+script to parse and validate every file again without the cache. Deleting
+`.cache/` is always safe.
 
 ## Profiles
 
-A profile owns the deployment context and can combine multiple rule
-repositories:
+A profile only describes rule selection and overrides. It's applied in memory
+to each rule's API form, so rule files are never changed:
 
 ```yaml
-rule_dirs:
-  - ../../detection-rules/rules
-  - ../../another-detection-rules/rules
-
-pull_directory: ../../detection-rules/rules/pulled
-
-match:
-  - where:
-      tags_contain_any:
-        - "OS: macOS"
-    set:
-      enabled: false
-
-rules:
-  "d9af2479-ad13-4471-a312-f586517f1243":
-    severity: low
-    risk_score: 21
-```
-
-`defaults` applies its overrides to every rule first. `match` entries are then
-evaluated in order and all matching overrides are layered. Per-rule overrides
-are applied last and therefore take precedence:
-
-```yaml
+schema_version: 1
+name: Acme production
 defaults:
-  enabled: false     # disable everything not enabled below
-
-match:
+  enabled: false              # every rule starts disabled
+match:                        # evaluated in order; later entries win
   - where:
       tags_contain_any: ["OS: Linux", "OS: Windows"]
     set:
       enabled: true
+  - where:
+      tags_contain_all: ["OS: Windows", "Tactic: Discovery"]
+    set:
+      enabled: false
+rules:                        # per-rule overrides, applied last
+  d9af2479-ad13-4471-a312-f586517f1243:  # Rule name
+    enabled: true
+    severity: low
 ```
 
-Supported `where` conditions:
+Supported `where` conditions (an entry matches when all of them hold):
 
 | Condition | Value | Matches when |
 |---|---|---|
 | `tags_contain_any` | `["OS: Linux"]` | At least one tag is present |
-| `tags_contain_all` | `["OS: Linux", "Domain: Endpoint"]` | Every tag is present |
+| `tags_contain_all` | `["OS: Linux", "Domain: Endpoint"]` | Every tag is present (`[]` matches every rule) |
 | `tags_not_contain` | `["OS: macOS"]` | None of the tags are present |
 | `type` | `"eql"` or `["eql", "query"]` | Rule type matches |
 | `severity` | `"high"` or `["high", "critical"]` | Severity matches |
 | `risk_score_above` | `70` | Risk score is greater than the value |
 | `risk_score_below` | `30` | Risk score is less than the value |
 
-Overrides may set any top-level field accepted by the Kibana detection rules
-API. `tags_append` is a tooling-only convenience that extends the current tag
-list instead of replacing it. See [`profiles/example.yml`](profiles/example.yml)
-for an annotated template.
+`set`, `defaults` and per-rule overrides may set any top-level field of the
+Kibana detection rules API. `tags_append` adds to the tags instead of
+replacing them.
 
-## CLI reference
+Profiles are validated strictly. Unknown keys or conditions, empty `where`
+clauses and wrongly typed values are errors rather than being skipped. The
+format can also be used by other applications.
+See [`profiles/example.yml`](profiles/example.yml) for an annotated template.
+
+## Commands
+
+### Build a profile: `build_profile.py`
+
+Reads the enabled and disabled state of every detection rule in the Kibana
+space (custom and installed prebuilt rules) and writes it as a profile:
+
+```bash
+python build_profile.py --output profiles/acme.yml
+```
+
+The state is summarized as an ordered policy, using the rules' tags as
+categories:
+
+1. **Default (optional):** a `defaults` state that applies to every rule.
+2. **Category entries:** broad categories first, then narrower refinements. A category is a single tag, or two tags from different families such as `OS: Windows` with `Tactic: Discovery`.
+3. **Individual overrides:** for rules no category explains cheaply. Each one is commented with the rule's name.
+
+The builder prefers uniform categories over broad, mixed ones, and tag
+families in this order: `OS`, `Platform`, `Domain`, `Data Source`, `Use Case`,
+`Rule Type`, `Tactic`, `Profile`, `Service`, `Promotion`, then custom tags.
+Descriptive families (`Threat`, `Noise`, `Performance`, `Vuln`, `Mitre Atlas`)
+only form categories for larger groups. `Resources` tags and internal `__` tags
+are never used.
+
+Before writing, the builder applies the result and checks that the effective
+state of every captured rule, and every local rule, is unchanged. Grouped
+profiles also govern future rules: a new rule follows the categories its tags
+match, and the default otherwise.
+
+When rule directories are configured, the local rules' tags are used for
+grouping, and local rules missing from Kibana keep their current behavior.
+
+| Option | Effect |
+|---|---|
+| `--base PATH` | Start from an existing profile. Its matches, defaults and tuning are kept; captured states replace its per-rule `enabled` values. |
+| `--name NAME` | Profile name (default: the base profile's name, or the output file name). |
+| `--no-group` | Write one explicit enabled/disabled override per captured rule. |
+| `--disable-missing` | Disable local rules that are absent from Kibana. Requires rule directories. |
+| `--overwrite` | Replace an existing output file, including refreshing a profile in place with `--base`. |
+
+The command only reads Kibana. It captures enablement only: query edits,
+exceptions and actions made in Kibana aren't imported (use `sync.py pull` for
+custom rule content).
+
+### Pull rules: `sync.py pull`
+
+Exports Kibana's custom rules and compares them with the local rules. It
+reports new, changed (with the fields that differ) and unchanged rules, plus
+how many local rules aren't custom rules in Kibana. Changed local rules are
+never overwritten. Selected new rules are written as TOML:
+
+```bash
+python sync.py pull          # asks which new rules to add
+python sync.py pull --yes    # adds every new rule
+```
+
+New rules go to `--directory`, else the config's `pull_directory`, else
+`<rules-dir>/pulled` when exactly one rule directory is configured. Rules
+that only convert with query-schema validation turned off get a `.warnings`
+file next to them explaining what to fix.
+
+### Push rules: `sync.py push`
+
+Makes Kibana match the local rules with the profile applied. In a terminal,
+push opens the full changelog in a scrollable viewer. Use the arrow keys or
+Page Up / Page Down to scroll, `/` to search, and `q` to return to the prompt:
 
 ```text
-python main.py build-profile --output PATH [--profile PATH] [--rules-dir PATH ...]
-                             [--kibana-url URL] [--api-key KEY] [--space SPACE]
-                             [--no-group] [--disable-missing] [--overwrite]
-                             [--ignore-ssl-errors]
-python main.py test   [--profile PATH] [--rules-dir PATH ...]
-python main.py telemetry [--profile PATH] [--rules-dir PATH ...]
-                         [--elasticsearch-url URL | --cloud-id ID]
-                         [--kibana-url URL] [--space SPACE]
-                         [--api-key KEY] [--fallback-index-pattern PATTERN ...]
-                         [--lookback DURATION] [--timestamp-field FIELD]
-                         [--timeout SECONDS] [--ignore-ssl-errors]
-python main.py deploy [--profile PATH] [--rules-dir PATH ...]
-                      [--kibana-url URL] [--api-key KEY] [--space SPACE]
-                      [--overwrite] [--ignore-ssl-errors]
-python main.py pull   [--profile PATH] [--rules-dir PATH ...]
-                      [--directory PATH] [--yes]
-                      [--kibana-url URL] [--api-key KEY] [--space SPACE]
-                      [--ignore-ssl-errors]
+Apply changes? [y] yes / [n] cancel / [r] read changelog again:
+```
+
+`y` applies the reviewed changes, `n` cancels, and `r` reopens the same
+changelog. Additions, new values and enabled rules are green; removals, old
+values and disabled rules are red; updated rules are yellow. Set `NO_COLOR`
+to disable colors.
+
+```bash
+python sync.py push                  # review, then choose y / n / r
+python sync.py push --dry-run        # review only, with no apply prompt
+python sync.py push --all            # also push the rules the profile disables
+python sync.py push --force          # apply without the viewer or confirmation
+python sync.py push --dry-run --verbose --diff > preview.txt  # full plain-text preview
+```
+
+When input or output is redirected, push prints a plain-text dry run without
+prompting. `--force` explicitly applies changes in unattended runs.
+
+Which rules are pushed:
+
+- **By default:** only the rules the profile enables are created or updated. Rules the profile disables aren't pushed, but if they already exist in Kibana and are enabled there, they're disabled.
+- **With `--all`:** every rule in the rule directories is created or updated. The profile still decides which are enabled; the rest are pushed disabled.
+- **Never deleted:** push never deletes rules. Kibana rules that aren't in the rule directories are left alone.
+
+The overview groups the changes:
+
+```text
+  Create        86  new rules (86 enabled, 0 disabled)
+  Update        77  existing rules push overwrites with the local version: 30 newer locally, 47 same version
+  Enable         0  rules that are disabled in Kibana
+  Disable        0  rules that are enabled in Kibana
+  Unchanged   1957  rules need no change
+  Untouched    131  Kibana rules that are not in the rule directories
+```
+
+Each section then lists its rules. The viewer includes every rule and full
+field diffs. Printed previews show the first 20 rules per section;
+`--verbose` lists every rule.
+
+An **update** means the rule already exists in Kibana, but Kibana's copy
+differs from the local rule with the profile applied. Push replaces Kibana's
+copy with the local one. For each update, the overview explains why the copies
+differ and what changes in every field. Values read as Kibana's value -> the
+value push writes, and `+`/`-` mark what push adds and removes:
+
+```text
+  [2856446a-34e6-435b-9fb5-f8f040bfa7ed] Account Discovery Command via SYSTEM Account
+      Elastic prebuilt rule; same version (217) in Kibana and locally; only the profile's overrides differ
+      tags  +Customer: Acme  (set by the profile)
+
+  [ffba7c69-13b3-4b6d-a747-2947e73c967c] AWS Control Plane Access by Suspicious Process
+      Elastic prebuilt rule; version 1 in Kibana, 2 locally
+      query            4 lines added, 0 removed
+      required_fields  3 added
+                       + process.code_signature.subject_name (keyword)
+                       + process.code_signature.trusted (boolean)
+                       + process.name (keyword)
+```
+
+The reasons in the summary line are:
+
+| Reason | Meaning |
+|---|---|
+| edited in Kibana | An Elastic prebuilt rule that someone customized in Kibana; push discards those edits |
+| newer in Kibana | Kibana's copy has a higher version than the local rule; check before overwriting it |
+| profile overrides | The rule file matches Kibana; only the profile's overrides differ |
+| newer locally | The local rule has a higher version, e.g. after updating the Elastic submodule |
+| same version | Same version number but different content, e.g. unreleased changes in the rule files |
+
+For printed previews, add `--diff` to see every changed line of text fields
+such as `query`, `note` and `setup`, and every added or removed list item.
+
+Content is compared after ignoring Kibana's bookkeeping fields and the defaults
+it fills in. A rule only shows up as updated when its content really differs.
+Kibana may mark updated Elastic prebuilt rules as customized.
+
+After `y` (or with `--force`), push imports the new and changed rules in batches
+of 100 (overwriting by `rule_id`), then reads Kibana again and enables or disables
+rules until their state matches the profile. Any failed import or state change
+is listed, and the command exits non-zero.
+
+Every applied run saves a unique timestamped `push-*.log` in `changelogs/`
+next to the scripts (gitignored). Use `--changelog-dir PATH` to choose another
+directory. The file contains the target Kibana and space, config, profile,
+rule directories, every planned change with full diffs, and the application
+output and result, including errors or interruption. Logs contain plain text
+without color codes, even when the terminal preview is colored. The log is
+written before applying changes; cancellation and dry runs create no log.
+
+Without a profile, every rule counts as enabled unless its own definition
+disables it.
+
+### Validate rules: `validate.py rules`
+
+Loads every configured rule directory, which runs the Elastic schema and
+query validators, and lists every rule file that fails. With a profile, it
+also reports how many rules the profile modifies or disables, and per-rule
+overrides that match no local rule:
+
+```bash
+python validate.py rules
+```
+
+Unchanged rules come from the cache: they passed the same checks before, with
+the same Elastic library. The output says how many. `--no-cache` checks every
+file again.
+
+### Validate telemetry: `validate.py telemetry`
+
+Checks the `required_fields` of every enabled rule against live
+Elasticsearch:
+
+```bash
+python validate.py telemetry                  # local rules with the profile applied
+python validate.py telemetry --from-kibana    # the rules currently enabled in Kibana
+```
+
+A field is available only when it's mapped with exactly the declared type and
+at least one document inside the observation window contains it. Rules
+without `index` metadata use the config's `telemetry.fallback_index_patterns`.
+With a profile, the command also warns about disabled rules whose telemetry is
+fully available.
+
+Use `--lookback`, `--fallback-index-pattern`, `--timestamp-field` and
+`--timeout` to override the config for one run. Empty or malformed
+`required_fields` metadata is reported as `unknown`. The command exits non-zero
+when any rule is unavailable or unknown, so it can gate a push.
+
+## Migrating from `main.py`
+
+| Before | Now |
+|---|---|
+| `main.py build-profile --output X [--profile BASE]` | `build_profile.py --output X [--base BASE]` |
+| `main.py pull` | `sync.py pull` |
+| `main.py deploy [--overwrite]` | `sync.py push` (interactive review), `sync.py push --dry-run` (preview), `sync.py push --force` (unattended) |
+| `main.py test` | `validate.py rules` |
+| `main.py telemetry` | `validate.py telemetry` (`--from-kibana` for Kibana's enabled rules) |
+
+To migrate:
+1. **Move the environment settings:** take `rule_dirs`, `pull_directory` and `telemetry` out of existing profiles and put them in a config file. Paths in the config are relative to the config file, not to the profile.
+2. **Drop the removed options:** the connection flags (`--kibana-url`, `--api-key`, `--space`, `--elasticsearch-url`, `--cloud-id`, `--ignore-ssl-errors`) are gone. So are the `RULE_DIRS` and `PROFILE` environment variables. Use the config file and `.env` instead.
+
+## Running the tests
+
+```bash
+python -m unittest discover -s tests -t .
 ```
 
 ## Updating the Elastic dependency
@@ -422,39 +417,23 @@ git submodule update --init --remote --checkout external/elastic/detection-rules
 ```
 
 `--remote` fetches upstream updates. Without it, `git submodule update` restores
-the revision already pinned by this repository. See the
-[Git submodule documentation](https://git-scm.com/docs/git-submodule#Documentation/git-submodule.txt---remote).
-
-This updates both Elastic's rule content and its Python library. With your
-virtual environment active, refresh dependencies and validate the rules:
+the revision already pinned by this repository. This updates both Elastic's
+rule content and its Python library. Refresh dependencies and validate:
 
 ```bash
 python -m pip install --upgrade -r requirements.txt
 python -m pip check
-python main.py test --rules-dir external/elastic/detection-rules/rules
+python validate.py rules --rules-dir external/elastic/detection-rules/rules
 ```
 
 If upstream changes its dependencies, update `requirements.txt` to match the
-requirements of the selected submodule revision before validating.
-
-The rule files can be used directly from the submodule. For a profile saved
-under `profiles/`, configure the source relative to that profile:
-
-```yaml
-rule_dirs:
-  - ../external/elastic/detection-rules/rules
-```
-
-After validation, record the new submodule revision in this repository so
-other checkouts use the same revision:
+selected submodule revision. Then record the new revision so other checkouts
+use it:
 
 ```bash
 git add external/elastic/detection-rules
 git commit -m "Update Elastic detection rules"
 ```
 
-Existing profile overrides continue to apply by `rule_id`. Newly added rules
-follow their source defaults unless the profile overrides them.
-
-The CLI's `python main.py pull` command retrieves custom rules from Kibana.
-Upstream submodule updates use Git.
+Profile overrides keep applying by `rule_id`. Run `sync.py push --dry-run` to see which
+rules the update changes in Kibana before pushing it.

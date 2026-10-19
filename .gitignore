@@ -151,6 +151,16 @@ activemq-data/
 /profiles/*
 !/profiles/example.yml
 
+# Local environment configs
+/config.yml
+/environments/
+
+# Parsed rule cache (see detection_tooling/rules.py)
+/.cache/
+
+# Per-run push changelogs
+/changelogs/
+
 # Environments
 .env
 .envrc

@@ -2,7 +2,7 @@ import contextlib
 import io
 import unittest
 
-from telemetry import print_disabled_rule_warnings, validate_telemetry
+from detection_tooling.telemetry import print_disabled_rule_warnings, validate_telemetry
 
 
 class FakeElasticsearch:

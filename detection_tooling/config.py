@@ -1,0 +1,183 @@
+"""Environment config: where rules live and how to reach Elastic.
+
+One config file describes one environment. Paths in it are relative to the
+config file. Values in the file win over environment variables (including
+.env), which only fill in what the file leaves out. That way switching
+--config can never reuse another environment's Kibana by accident. API keys
+are only read from the environment.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from . import TOOL_ROOT, ToolError
+
+DEFAULT_CONFIG = TOOL_ROOT / "config.yml"
+
+SECTIONS = {
+    "kibana": ("url", "space"),
+    "elasticsearch": ("url",),
+    "telemetry": ("fallback_index_patterns", "lookback", "timestamp_field"),
+}
+TOP_LEVEL_KEYS = (
+    "rule_dirs", "pull_directory", "profile", "cloud_id", "api_key_env", "ignore_ssl_errors", *SECTIONS,
+)
+
+
+@dataclass(frozen=True)
+class Telemetry:
+    fallback_index_patterns: tuple[str, ...] = ()
+    lookback: str = "24h"
+    timestamp_field: str = "@timestamp"
+
+
+@dataclass(frozen=True)
+class Config:
+    path: Path | None = None
+    rule_dirs: tuple[Path, ...] = ()
+    pull_directory: Path | None = None
+    profile: Path | None = None
+    kibana_url: str | None = None
+    kibana_space: str | None = None
+    elasticsearch_url: str | None = None
+    cloud_id: str | None = None
+    api_key_env: str = "ELASTIC_API_KEY"
+    ignore_ssl_errors: bool = False
+    telemetry: Telemetry = field(default_factory=Telemetry)
+
+    @property
+    def api_key(self) -> str | None:
+        return os.environ.get(self.api_key_env, "").strip() or None
+
+    def require_rule_dirs(self) -> tuple[Path, ...]:
+        if not self.rule_dirs:
+            raise ToolError("no rule directories configured; set rule_dirs in the config file or pass --rules-dir")
+        return self.rule_dirs
+
+    def require_api_key(self) -> str:
+        if not self.api_key:
+            raise ToolError(f"no API key; set {self.api_key_env} in .env or the environment")
+        return self.api_key
+
+
+def _resolve(value: str, base: Path) -> Path:
+    path = Path(value).expanduser()
+    return (path if path.is_absolute() else base / path).resolve()
+
+
+def _string(data: dict[str, Any], key: str, where: str) -> str | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ToolError(f"{where}{key} must be a non-empty string")
+    return value.strip()
+
+
+def _read_file(path: Path) -> dict[str, Any]:
+    try:
+        with path.open(encoding="utf-8") as stream:
+            data = yaml.safe_load(stream)
+    except yaml.YAMLError as exc:
+        raise ToolError(f"{path}: invalid YAML: {exc}") from None
+    data = {} if data is None else data
+    if not isinstance(data, dict):
+        raise ToolError(f"{path}: the config file must be a mapping")
+    unknown = set(data) - set(TOP_LEVEL_KEYS)
+    if unknown:
+        raise ToolError(f"{path}: unknown config key(s): {', '.join(sorted(map(str, unknown)))}")
+    for section, keys in SECTIONS.items():
+        value = data.get(section)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            raise ToolError(f"{path}: {section} must be a mapping")
+        unknown = set(value) - set(keys)
+        if unknown:
+            raise ToolError(f"{path}: unknown {section} key(s): {', '.join(sorted(map(str, unknown)))}")
+    return data
+
+
+def load_config(
+    config_path: str | None = None,
+    *,
+    rule_dirs: list[str] | None = None,
+    profile: str | None = None,
+) -> Config:
+    """Build the effective config from the file, the environment and CLI paths.
+
+    An explicit config path must exist. Without one, config.yml next to the
+    scripts is used when present. CLI paths are relative to the working
+    directory and replace the file's values.
+    """
+    if config_path:
+        path: Path | None = _resolve(config_path, Path.cwd())
+        if not path.is_file():
+            raise ToolError(f"config file not found: {path}")
+    else:
+        path = DEFAULT_CONFIG if DEFAULT_CONFIG.is_file() else None
+    data = _read_file(path) if path else {}
+    base = path.parent if path else Path.cwd()
+    where = f"{path}: " if path else ""
+
+    configured_dirs = data.get("rule_dirs") or []
+    if not isinstance(configured_dirs, list) or not all(
+        isinstance(value, str) and value.strip() for value in configured_dirs
+    ):
+        raise ToolError(f"{where}rule_dirs must be a list of paths")
+    if rule_dirs:
+        dirs = [_resolve(value, Path.cwd()) for value in rule_dirs]
+    else:
+        dirs = [_resolve(value, base) for value in configured_dirs]
+    dirs = list(dict.fromkeys(dirs))
+    missing = [str(directory) for directory in dirs if not directory.is_dir()]
+    if missing:
+        raise ToolError("rule directories do not exist:\n  " + "\n  ".join(missing))
+
+    pull_directory = _string(data, "pull_directory", where)
+    profile_value = _string(data, "profile", where)
+    if profile:
+        profile_path: Path | None = _resolve(profile, Path.cwd())
+    else:
+        profile_path = _resolve(profile_value, base) if profile_value else None
+
+    kibana = data.get("kibana") or {}
+    elasticsearch = data.get("elasticsearch") or {}
+    telemetry = data.get("telemetry") or {}
+
+    patterns = telemetry.get("fallback_index_patterns") or []
+    if not isinstance(patterns, list) or not all(isinstance(value, str) and value.strip() for value in patterns):
+        raise ToolError(f"{where}telemetry.fallback_index_patterns must be a list of index patterns")
+
+    ignore_ssl = data.get("ignore_ssl_errors")
+    if ignore_ssl is None:
+        ignore_ssl = os.environ.get("IGNORE_SSL_ERRORS", "").strip().lower() in ("1", "true", "yes")
+    elif not isinstance(ignore_ssl, bool):
+        raise ToolError(f"{where}ignore_ssl_errors must be true or false")
+
+    def env(name: str) -> str | None:
+        return os.environ.get(name, "").strip() or None
+
+    return Config(
+        path=path,
+        rule_dirs=tuple(dirs),
+        pull_directory=_resolve(pull_directory, base) if pull_directory else None,
+        profile=profile_path,
+        kibana_url=_string(kibana, "url", f"{where}kibana.") or env("KIBANA_URL"),
+        kibana_space=_string(kibana, "space", f"{where}kibana.") or env("KIBANA_SPACE"),
+        elasticsearch_url=_string(elasticsearch, "url", f"{where}elasticsearch.") or env("ELASTICSEARCH_URL"),
+        cloud_id=_string(data, "cloud_id", where) or env("ELASTIC_CLOUD_ID"),
+        api_key_env=_string(data, "api_key_env", where) or "ELASTIC_API_KEY",
+        ignore_ssl_errors=ignore_ssl,
+        telemetry=Telemetry(
+            fallback_index_patterns=tuple(value.strip() for value in patterns),
+            lookback=_string(telemetry, "lookback", f"{where}telemetry.") or "24h",
+            timestamp_field=_string(telemetry, "timestamp_field", f"{where}telemetry.") or "@timestamp",
+        ),
+    )

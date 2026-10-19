@@ -190,7 +190,7 @@ def validate_telemetry(
                 index_patterns=(),
                 status="unknown",
                 reason=(
-                    "rule has no index metadata and the profile has no telemetry "
+                    "rule has no index metadata and the config has no telemetry."
                     "fallback_index_patterns"
                 ),
             )

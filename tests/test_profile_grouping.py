@@ -3,8 +3,9 @@ import itertools
 import random
 import unittest
 
-import main as cli
-import profile_grouping
+from detection_tooling import grouping as profile_grouping
+from detection_tooling.grouping import group_profile
+from detection_tooling.profiles import apply_profile
 
 
 def rule(rule_id, enabled, *tags):
@@ -21,12 +22,12 @@ class ProfileGroupingTests(unittest.TestCase):
         for rule_id, enabled in captured.items():
             overrides.setdefault(rule_id, {})["enabled"] = enabled
         expected = copy.deepcopy(rules)
-        cli._apply_profile(expected, data)
+        apply_profile(expected, data)
 
-        grouped = cli._group_profile(data, catalog, captured)[0]
+        grouped = group_profile(data, catalog, captured)[0]
 
         actual = copy.deepcopy(rules)
-        cli._apply_profile(actual, grouped)
+        apply_profile(actual, grouped)
         self.assertEqual(
             [{**item, "enabled": item.get("enabled") is not False} for item in actual],
             [{**item, "enabled": item.get("enabled") is not False} for item in expected],
@@ -59,7 +60,7 @@ class ProfileGroupingTests(unittest.TestCase):
         ])
         self.assertEqual(grouped["rules"], {})
         future = [rule("future-cloud", True, "Domain: Cloud"), rule("future-linux", False, "OS: Linux")]
-        cli._apply_profile(future, grouped)
+        apply_profile(future, grouped)
         self.assertEqual([item["enabled"] for item in future], [False, True])
 
     def test_only_tags_from_one_family_share_an_entry(self):
@@ -174,7 +175,7 @@ class ProfileGroupingTests(unittest.TestCase):
         self.assertEqual(grouped["rules"], {})
         self.assertLess(len(grouped["match"]), 6)
         service_rules = [rule("future-service", False, "OS: Windows", "Tactic: Discovery", "Data Source: Service")]
-        cli._apply_profile(service_rules, grouped)
+        apply_profile(service_rules, grouped)
         self.assertTrue(service_rules[0]["enabled"])
 
     def test_intersections_use_at_most_two_tags(self):

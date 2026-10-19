@@ -1,0 +1,48 @@
+# Environment config: where the rules live and how to reach Elastic.
+#
+# Copy this file to config.yml (used by default) or keep one file per
+# environment, e.g. environments/acme.yml, and select it with --config.
+# Both locations are gitignored. Paths are relative to this file.
+#
+# Values here win over environment variables and .env, which only fill in
+# what this file leaves out.
+
+# Rule directories to load. Several repositories can be combined.
+rule_dirs:
+  - external/elastic/detection-rules/rules
+  # - ../detection-rules/rules
+
+# Where `sync.py pull` writes new rules from Kibana. Required when more than
+# one rule directory is configured.
+pull_directory: ../detection-rules/rules/pulled
+
+# Profile used when --profile is not given.
+profile: profiles/example.yml
+
+# Connection settings. Leave them out to use KIBANA_URL, KIBANA_SPACE and
+# ELASTICSEARCH_URL from .env instead.
+# kibana:
+#   url: https://your-kibana:5601
+#   space: default
+#
+# elasticsearch:
+#   url: https://your-elasticsearch:9200
+
+# Alternative to the URLs above for Elastic Cloud.
+# cloud_id: deployment-name:base64-data
+
+# Name of the environment variable holding this environment's API key
+# (default: ELASTIC_API_KEY). Keys are never stored in this file.
+# api_key_env: ACME_ELASTIC_API_KEY
+
+# ignore_ssl_errors: false
+
+# Used by `validate.py telemetry`.
+telemetry:
+  # Indices for rules that carry no index list, such as ES|QL rules.
+  fallback_index_patterns:
+    - logs-*
+  # A field only counts as available when it occurs in at least one document
+  # inside this window.
+  lookback: 24h
+  timestamp_field: "@timestamp"

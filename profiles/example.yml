@@ -1,105 +1,75 @@
-# Example environment profile
+# Example profile
 #
-# Rule directories are resolved relative to this profile file. A profile may
-# combine rules from multiple repositories into one deployment.
-rule_dirs:
-  - ../../detection-rules/rules
-# - ../../another-detection-rules/rules
-
-# New rules selected by `pull` are written here. This is required when a
-# profile contains multiple rule directories and --directory is not supplied.
-pull_directory: ../../detection-rules/rules/pulled
-
-# Telemetry validation uses each rule's index metadata. These fallback patterns
-# are required for rules, such as ES|QL rules, that do not carry an index list.
-# A required field only passes when it has the declared mapping type and occurs
-# in at least one document inside the lookback window.
-telemetry:
-  fallback_index_patterns:
-    - logs-*
-  lookback: 24h
-  timestamp_field: "@timestamp"
-
-# Profiles are applied to API-format rule dicts *after* loading from TOML
-# and *before* importing into Kibana, so upstream rule files stay untouched.
+# A profile only says which rules to enable and how to tune them. Rule
+# directories, Kibana and telemetry settings live in the environment config
+# (see config.example.yml).
 #
+# Profiles are applied to the API form of each rule after it is loaded from
+# TOML and before it is pushed to Kibana, so rule files are never changed.
 # Three sections, applied in this order:
-#   defaults: - overrides applied to every rule
-#   match:    - select rules by properties and apply bulk overrides
-#   rules:    - per-rule overrides by rule_id (take precedence over match)
+#   defaults: overrides applied to every rule
+#   match:    overrides for rules that match conditions, in order (later wins)
+#   rules:    overrides per rule_id, applied last
+
+schema_version: 1
+name: Example
 
 # ---------------------------------------------------------------------------
-# Defaults: applied to every rule before the match entries. Accepts the same
-# overrides as a match entry's "set".
+# Defaults: applied to every rule first. Accepts the same overrides as "set".
 # ---------------------------------------------------------------------------
-
 # defaults:
 #   enabled: false   # disable everything that no match entry enables
 
 # ---------------------------------------------------------------------------
-# Match rules: select by properties, apply overrides to all matching rules.
-# Rules are evaluated in order; all matching entries are applied (layered).
+# Match entries: every entry needs a non-empty "where" and a "set".
 #
-# Supported "where" conditions:
-#   tags_contain_any: [...]   - rule has at least one of these tags
-#   tags_contain_all: [...]   - rule has all of these tags
-#   tags_not_contain: [...]   - rule has none of these tags
-#   type: "eql" | ["eql","query"]  - rule type
-#   severity: "low" | [...]   - severity level
-#   risk_score_above: int     - risk_score > value
-#   risk_score_below: int     - risk_score < value
+# "where" conditions (all must hold):
+#   tags_contain_any: [...]        rule has at least one of these tags
+#   tags_contain_all: [...]        rule has all of these tags ([] matches every rule)
+#   tags_not_contain: [...]        rule has none of these tags
+#   type: "eql" | ["eql", "query"] rule type
+#   severity: "low" | [...]        severity
+#   risk_score_above: 70           risk_score > value
+#   risk_score_below: 30           risk_score < value
 #
-# Supported "set" overrides:
-#   enabled: bool             - disable/enable a rule
-#   severity: str             - "low", "medium", "high", "critical"
-#   risk_score: int           - 0-100
-#   tags: list[str]           - replace tags entirely
-#   tags_append: list[str]    - append to existing tags
-#   ... any top-level field accepted by the Kibana detection rules API
+# "set" overrides:
+#   enabled: true | false
+#   severity: low | medium | high | critical
+#   risk_score: 0-100
+#   tags: [...]                    replace the tags
+#   tags_append: [...]             add to the tags
+#   ... or any other top-level field of the Kibana detection rules API
 # ---------------------------------------------------------------------------
-
-match:
-  # Disable all macOS rules in a Linux-only environment
+match: []
+  # Disable all macOS rules in a Linux and Windows environment
   # - where:
-  #     tags_contain_any:
-  #       - "OS: macOS"
-  #   set:
-  #     enabled: false
-
-  # Disable all Windows rules too
-  # - where:
-  #     tags_contain_any:
-  #       - "OS: Windows"
+  #     tags_contain_any: ["OS: macOS"]
   #   set:
   #     enabled: false
 
   # Tag all Linux rules for this customer
   # - where:
-  #     tags_contain_any:
-  #       - "OS: Linux"
+  #     tags_contain_any: ["OS: Linux"]
   #   set:
-  #     tags_append:
-  #       - "Customer:Acme"
+  #     tags_append: ["Customer: Acme"]
 
-  # Lower severity of all high-risk threshold rules
+  # Lower the severity of high-risk threshold rules
   # - where:
-  #     type: "threshold"
+  #     type: threshold
   #     risk_score_above: 70
   #   set:
-  #     severity: "medium"
+  #     severity: medium
   #     risk_score: 47
 
 # ---------------------------------------------------------------------------
-# Per-rule overrides: keyed by rule_id. Applied after match rules, so these
-# always take precedence.
+# Per-rule overrides, keyed by rule_id. These always win.
 # ---------------------------------------------------------------------------
-
 rules: {}
   # Disable a specific noisy rule
   # "d9af2479-ad13-4471-a312-f586517f1243":
   #   enabled: false
 
-  # Lower severity and risk score for a specific rule
+  # Lower the severity and risk score of a specific rule
   # "some-other-rule-id":
-  #   severity: "low"
+  #   severity: low
   #   risk_score: 21
