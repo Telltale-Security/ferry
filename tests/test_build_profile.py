@@ -26,6 +26,7 @@ class KibanaRuleStateTests(unittest.TestCase):
                 "rule_id": f"rule-{index:03}",
                 "enabled": index % 2 == 0,
                 "immutable": index % 3 == 0,
+                "tags": ["OS: Windows"],
             }
             for index in range(201)
         ]
@@ -43,9 +44,13 @@ class KibanaRuleStateTests(unittest.TestCase):
             }
 
         with patch.object(kibana, "get", side_effect=get_page) as get:
-            states = cli._load_kibana_rule_states(kibana)
+            snapshot = cli._load_kibana_rule_snapshot(kibana)
 
-        self.assertEqual(states, {rule["rule_id"]: rule["enabled"] for rule in rules})
+        self.assertEqual(
+            {rule_id: rule["enabled"] for rule_id, rule in snapshot.items()},
+            {rule["rule_id"]: rule["enabled"] for rule in rules},
+        )
+        self.assertEqual(snapshot["rule-000"]["tags"], ["OS: Windows"])
         self.assertEqual([call.kwargs["params"]["page"] for call in get.call_args_list], [1, 2, 3])
 
     def test_rejects_empty_duplicate_or_malformed_snapshots(self):
@@ -62,7 +67,7 @@ class KibanaRuleStateTests(unittest.TestCase):
         for rules, message in cases:
             with self.subTest(rules=rules), patch.object(RuleResource, "find", return_value=iter(rules)):
                 with self.assertRaisesRegex(ValueError, message):
-                    cli._load_kibana_rule_states(kibana)
+                    cli._load_kibana_rule_snapshot(kibana)
 
     def test_rejects_response_that_stops_before_the_advertised_total(self):
         kibana = Kibana(kibana_url="https://kibana.example", api_key="test-key")
@@ -71,7 +76,54 @@ class KibanaRuleStateTests(unittest.TestCase):
             "data": [{"rule_id": "one", "enabled": True}],
         }):
             with self.assertRaisesRegex(ValueError, "expected 2 rules, received 1"):
-                cli._load_kibana_rule_states(kibana)
+                cli._load_kibana_rule_snapshot(kibana)
+
+
+class ProfileWriterTests(unittest.TestCase):
+    def test_rule_overrides_are_annotated_with_rule_names(self):
+        data = {
+            "defaults": {"enabled": False},
+            "match": [{"where": {"tags_contain_all": ["OS: Windows"]}, "set": {"enabled": True}}],
+            "rules": {
+                "9a1a2dae-0b5f-4c3d-8305-a268d404c306": {"enabled": True},
+                "unnamed": {"enabled": False},
+            },
+        }
+
+        text = cli._dump_profile(data, {"9a1a2dae-0b5f-4c3d-8305-a268d404c306": "Endpoint Security"})
+
+        self.assertIn("  9a1a2dae-0b5f-4c3d-8305-a268d404c306:  # Endpoint Security\n    enabled: true\n", text)
+        self.assertIn("  unnamed:\n    enabled: false\n", text)
+        self.assertTrue(text.startswith(yaml.safe_dump(
+            {"defaults": data["defaults"], "match": data["match"]}, sort_keys=False,
+        )))
+        self.assertEqual(yaml.safe_load(text), data)
+
+    def test_annotations_survive_awkward_ids_names_and_values(self):
+        long_id = "x" * 200
+        data = {"rules": {
+            "123": {"enabled": True},
+            "yes": {"tags": ["a: b", "#c"], "enabled": False},
+            "a: b": {"query": "first line\n  second line\n", "enabled": True},
+            long_id: {"enabled": False},
+            "empty": {},
+        }}
+        names = {
+            "123": "Name with # hash", "yes": "Multi\nline   name", "a: b": "Colon: name",
+            long_id: "Long identifier", "empty": "Empty overrides",
+        }
+
+        text = cli._dump_profile(data, names)
+
+        self.assertEqual(yaml.safe_load(text), data)
+        self.assertIn("# Multi line name\n", text)
+        self.assertIn("  # Long identifier\n  ? ", text)
+        self.assertEqual(text.count("#"), len(names) + 2)  # Two hashes come from data.
+
+    def test_profiles_without_names_are_unchanged(self):
+        data = {"rules": {"one": {"enabled": True}}}
+
+        self.assertEqual(cli._dump_profile(data, {}), yaml.safe_dump(data, sort_keys=False))
 
 
 class BuildProfileCommandTests(unittest.TestCase):
@@ -95,6 +147,13 @@ class BuildProfileCommandTests(unittest.TestCase):
 
     def run_command(self, *arguments, rules=None, local_rules=()):
         response_rules = self.remote_rules if rules is None else rules
+        for rule in local_rules:
+            if not hasattr(rule, "name"):
+                rule.name = None
+            if not hasattr(rule, "contents"):
+                rule.contents = SimpleNamespace(to_api_format=lambda rule_id=rule.id: {
+                    "rule_id": rule_id, "enabled": True, "tags": [],
+                })
         with (
             patch.dict(os.environ, self.environment, clear=True),
             patch.object(sys, "argv", ["main.py", "build-profile", "--output", str(self.output), *arguments]),
@@ -121,6 +180,115 @@ class BuildProfileCommandTests(unittest.TestCase):
         self.assertIn("No local sources configured", self.stdout.getvalue())
         self.assertNotIn("test-key", self.output.read_text())
         self.assertNotIn("https://kibana.example", self.output.read_text())
+
+    def test_groups_kibana_categories_and_related_exceptions_without_local_sources(self):
+        remote_rules = [
+            {"rule_id": f"win-{index}", "enabled": True, "tags": ["OS: Windows"]}
+            for index in range(20)
+        ] + [
+            {"rule_id": f"off-{index}", "enabled": False, "tags": ["OS: Windows", "Noisy"]}
+            for index in range(2)
+        ]
+
+        self.run_command(rules=remote_rules)
+
+        data = yaml.safe_load(self.output.read_text())
+        self.assertEqual(data["rules"], {})
+        self.assertEqual(len(data["match"]), 2)
+        effective = [{**rule, "enabled": not rule["enabled"]} for rule in remote_rules]
+        cli._apply_profile(effective, data)
+        self.assertEqual([rule["enabled"] for rule in effective], [rule["enabled"] for rule in remote_rules])
+        self.assertIn("2 category match(es), 0 individual override(s)", self.stdout.getvalue())
+        self.assertIn("disable  Noisy", self.stdout.getvalue())
+        self.assertEqual(list(data), ["match", "rules"])
+
+    def test_individual_overrides_name_their_rules(self):
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
+        remote_rules = [
+            {"rule_id": "one", "name": "Remote One", "enabled": True},
+            {"rule_id": "two", "name": "Remote Two", "enabled": False},
+        ]
+        local_rules = [SimpleNamespace(id="one", name="Local One")]
+
+        self.run_command("--rules-dir", str(rules_dir), "--no-group", rules=remote_rules, local_rules=local_rules)
+
+        text = self.output.read_text()
+        self.assertIn("  one:  # Local One\n", text)
+        self.assertIn("  two:  # Remote Two\n", text)
+
+    def test_default_state_is_written_before_category_matches(self):
+        remote_rules = [
+            {"rule_id": f"win-{index}", "enabled": True, "tags": ["OS: Windows"]}
+            for index in range(10)
+        ] + [
+            {"rule_id": f"off-{index}", "enabled": False, "tags": [f"Domain: D{index}"]}
+            for index in range(8)
+        ]
+
+        self.run_command(rules=remote_rules)
+
+        data = yaml.safe_load(self.output.read_text())
+        self.assertEqual(data, {
+            "defaults": {"enabled": False},
+            "match": [{"where": {"tags_contain_all": ["OS: Windows"]}, "set": {"enabled": True}}],
+            "rules": {},
+        })
+        self.assertIn("  default  disabled\n  enable   OS: Windows\n", self.stdout.getvalue())
+
+    def test_no_group_keeps_an_explicit_override_for_every_captured_rule(self):
+        remote_rules = [
+            {"rule_id": f"win-{index}", "enabled": True, "tags": ["OS: Windows"]}
+            for index in range(20)
+        ]
+
+        self.run_command("--no-group", rules=remote_rules)
+
+        data = yaml.safe_load(self.output.read_text())
+        self.assertNotIn("match", data)
+        self.assertEqual(len(data["rules"]), 20)
+
+    def test_verification_failure_preserves_existing_output(self):
+        self.output.parent.mkdir()
+        original = b"rules: {}\n"
+        self.output.write_bytes(original)
+        remote_rules = [
+            {"rule_id": f"win-{index}", "enabled": True, "tags": ["OS: Windows"]}
+            for index in range(20)
+        ]
+        invalid_matches = [{"where": {"tags_contain_all": ["OS: Windows"]}, "set": {"enabled": False}}]
+        with patch("profile_grouping.group_rule_states", return_value=(None, invalid_matches, {})):
+            with self.assertRaises(SystemExit):
+                self.run_command("--overwrite", rules=remote_rules)
+        self.assertEqual(self.output.read_bytes(), original)
+        self.assertIn("Grouping changed effective rule", self.stderr.getvalue())
+
+    def test_grouping_uses_local_tags_and_preserves_local_only_rules(self):
+        rules_dir = self.root / "rules"
+        rules_dir.mkdir()
+        remote_rules = [
+            {"rule_id": f"win-{index}", "enabled": False, "tags": ["Remote tag"]}
+            for index in range(20)
+        ]
+        local_api = [
+            {"rule_id": rule["rule_id"], "enabled": True, "tags": ["OS: Windows"]}
+            for rule in remote_rules
+        ] + [{"rule_id": "local-only", "enabled": True, "tags": ["OS: Windows"]}]
+        local_rules = [
+            SimpleNamespace(id=rule["rule_id"], contents=SimpleNamespace(to_api_format=lambda value=rule: dict(value)))
+            for rule in local_api
+        ]
+
+        self.run_command("--rules-dir", str(rules_dir), rules=remote_rules, local_rules=local_rules)
+
+        data = yaml.safe_load(self.output.read_text())
+        self.assertEqual(data["match"], [
+            {"where": {"tags_contain_all": ["OS: Windows"]}, "set": {"enabled": False}},
+        ])
+        self.assertEqual(data["rules"], {"local-only": {"enabled": True}})
+        cli._apply_profile(local_api, data)
+        self.assertTrue(local_api[-1]["enabled"])
+        self.assertTrue(all(rule["enabled"] is False for rule in local_api[:-1]))
 
     def test_base_profile_round_trip_preserves_tuning_and_rebases_paths(self):
         first = self.root / "repos" / "first"
@@ -224,7 +392,9 @@ class BuildProfileCommandTests(unittest.TestCase):
             space="selected", ignore_ssl_errors=True,
         )
         data = yaml.safe_load(self.output.read_text())
-        self.assertEqual(data["rules"]["local-only"], {"enabled": False})
+        local_api = [{"rule_id": rule_id, "enabled": True, "tags": []} for rule_id in ("one", "local-only")]
+        cli._apply_profile(local_api, data)
+        self.assertEqual([rule["enabled"] for rule in local_api], [True, False])
         self.assertEqual(data["rule_dirs"], ["../first", "../second"])
         self.assertIn("1 Kibana rule(s) are absent from local sources", self.stdout.getvalue())
         self.assertIn("disabled in the profile", self.stdout.getvalue())

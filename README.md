@@ -14,6 +14,7 @@ included as a pinned git submodule.
 ```text
 detection-tooling/
 ├── main.py                        # rule management and profile CLI
+├── profile_grouping.py            # category and exception inference
 ├── telemetry.py                   # live required-field inspection
 ├── requirements.txt               # Python dependencies
 ├── profiles/
@@ -115,25 +116,79 @@ selected profile's `rule_dirs`.
 ### Build a profile from Kibana
 
 `build-profile` reads the enabled and disabled detection rules in the selected
-Kibana space and writes their states as per-rule profile overrides. It includes
-both custom and installed prebuilt rules, using stable `rule_id` values from the
+Kibana space and summarizes their states as category matches and individual
+exceptions. It includes both custom and installed prebuilt rules, using stable
+`rule_id` values from the
 [list rules API](https://www.elastic.co/docs/api/doc/kibana/operation/operation-findrules).
 
 ```bash
 python main.py build-profile \
-  --output profiles/customer.yml \
-  --rules-dir ../detection-rules/rules \
-  --space default
+  --output profiles/customer.yml
 ```
 
 Connection settings use the same `KIBANA_URL`, `ELASTIC_API_KEY`, `KIBANA_SPACE`,
 and `IGNORE_SSL_ERRORS` environment variables as deployment, or the corresponding
 CLI flags. The command only reads Kibana and writes a local YAML file.
 
+Grouping is automatic. The builder describes the captured states as an ordered
+policy, using the rules' tags as categories:
+
+1. Optionally, a default state for every rule, written as `defaults`.
+2. Category entries, broad categories first and narrower refinements after
+   them. A category is a single tag or two tags from different families, such
+   as `OS: Windows` with `Tactic: Discovery`. Entries with the same state and
+   tags from one family share a `tags_contain_any` list.
+3. Individual overrides for rules that no category explains cheaply.
+
+For example, a deployment that enables only Linux and Windows rules, plus one
+other rule, becomes:
+
+```yaml
+defaults:
+  enabled: false
+match:
+  - where:
+      tags_contain_any: ["OS: Linux", "OS: Windows"]
+    set:
+      enabled: true
+rules:
+  specific-rule-id:  # Endpoint Security (Elastic Defend)
+    enabled: true
+```
+
+Each per-rule override is followed by a comment with the rule's name, taken
+from the local definition when available and otherwise from Kibana. Comments
+are not part of the profile data; a later `--overwrite` regenerates them.
+
+Refinements layer on top of broader entries. A later entry such as
+`tags_contain_all: ["OS: Windows", "Tactic: Discovery"]` with
+`enabled: false` disables the Windows Discovery rules again.
+
+The builder prefers uniform categories over broad, mixed ones, and tag families
+in this order: `OS`, `Platform`, `Domain`, `Data Source`, `Use Case`,
+`Rule Type`, `Tactic`, `Profile`, `Service`, `Promotion`, then custom tags.
+Descriptive families (`Threat`, `Noise`, `Performance`, `Vuln`, and
+`Mitre Atlas`) only form categories for larger groups. `Resources` tags and
+internal `__` tags are never used. The command prints the generated default and
+entries in plain language.
+
+Grouping is a deterministic heuristic; it does not guarantee the shortest
+possible profile. Before writing, the builder applies the result and verifies
+the effective state of every captured rule and every known local rule,
+including local-only rules.
+
+Add `--no-group` to retain one explicit enabled/disabled override per captured
+rule. Grouped profiles also govern future rules: rules whose tags match a
+generated category follow it, and a generated default applies to every other
+rule, including rules from repositories added later. Individual snapshots only capture the known rule IDs.
+
 The generated profile can be used immediately with `test`, `telemetry`, and
 `deploy`. Repeat `--rules-dir` to include multiple repositories; saved paths are
 relative to the output profile. Rule directories are optional for capturing
 states, but local rule definitions are required to validate or deploy them.
+When local sources are supplied, grouping uses the local tags for matching rule
+IDs so the resulting categories work with the definitions that will be deployed.
+With no local sources, grouping uses the tags returned by Kibana.
 Rules present only in Kibana are included in the profile and reported when
 local sources are supplied; their definitions can be added separately (`pull`
 supports custom rules).
@@ -148,14 +203,22 @@ python main.py build-profile \
 ```
 
 For rules returned by Kibana, the captured `enabled` value replaces any existing
-per-rule `enabled` override and takes precedence over match entries. Other
-overrides are preserved. `PROFILE` can also select the base profile. Relative
-source and pull paths are rebased when the output is in another directory.
+per-rule `enabled` override. The grouped result preserves the captured state
+using existing category entries, additional category entries, or individual
+exceptions. Other overrides, the existing match entries, and an existing
+`defaults` state are preserved. A generated default is only added when the base
+profile has none; it runs before the existing match entries, so their
+assignments remain in effect.
+`PROFILE` can also select the base profile. Relative source and pull paths are
+rebased when the output is in another directory.
 
 Local rules absent from Kibana are reported and keep their existing source or
-profile behavior. Add `--disable-missing` to explicitly disable those local
-rules instead. This option requires local sources. Future rules added to the
-repositories keep their source/profile behavior until captured or overridden.
+profile behavior. Preserving that behavior can require extra category entries
+or overrides when it differs from the captured policy. Add `--disable-missing`
+to explicitly disable those local rules instead. This option requires local
+sources. Future rules added to the
+repositories follow the profile's category matches and any applicable per-rule
+overrides, or their source defaults when no enablement override matches.
 
 An existing output file requires `--overwrite`, including when refreshing the
 base profile in place. Empty or malformed Kibana results fail without writing
@@ -294,8 +357,20 @@ rules:
     risk_score: 21
 ```
 
-`match` entries are evaluated in order and all matching overrides are layered.
-Per-rule overrides are applied last and therefore take precedence.
+`defaults` applies its overrides to every rule first. `match` entries are then
+evaluated in order and all matching overrides are layered. Per-rule overrides
+are applied last and therefore take precedence:
+
+```yaml
+defaults:
+  enabled: false     # disable everything not enabled below
+
+match:
+  - where:
+      tags_contain_any: ["OS: Linux", "OS: Windows"]
+    set:
+      enabled: true
+```
 
 Supported `where` conditions:
 
@@ -319,7 +394,8 @@ for an annotated template.
 ```text
 python main.py build-profile --output PATH [--profile PATH] [--rules-dir PATH ...]
                              [--kibana-url URL] [--api-key KEY] [--space SPACE]
-                             [--disable-missing] [--overwrite] [--ignore-ssl-errors]
+                             [--no-group] [--disable-missing] [--overwrite]
+                             [--ignore-ssl-errors]
 python main.py test   [--profile PATH] [--rules-dir PATH ...]
 python main.py telemetry [--profile PATH] [--rules-dir PATH ...]
                          [--elasticsearch-url URL | --cloud-id ID]

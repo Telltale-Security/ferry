@@ -140,6 +140,9 @@ def _load_profile(path: str) -> Profile:
     if data.get("match") is not None and not isinstance(data["match"], list):
         print(f"ERROR: 'match' key in profile must be a list", file=sys.stderr)
         sys.exit(1)
+    if data.get("defaults") is not None and not isinstance(data["defaults"], dict):
+        print("ERROR: 'defaults' key in profile must be a mapping", file=sys.stderr)
+        sys.exit(1)
     if data.get("rule_dirs") is not None:
         rule_dirs = data["rule_dirs"]
         if not isinstance(rule_dirs, list) or not all(
@@ -224,7 +227,7 @@ def _apply_overrides(rd: dict[str, Any], overrides: dict[str, Any]) -> None:
         if key == "tags_append":
             rd.setdefault("tags", []).extend(value)
         else:
-            rd[key] = value
+            rd[key] = copy.deepcopy(value)
 
 
 def _apply_profile(
@@ -233,9 +236,10 @@ def _apply_profile(
 ) -> tuple[int, int]:
     """Patch rule API dicts in-place using profile overrides.
 
-    Match rules are applied first (in order), then per-rule overrides on top.
-    Returns (disabled_count, modified_count).
+    Defaults apply to every rule first, then match rules (in order), then
+    per-rule overrides on top. Returns (disabled_count, modified_count).
     """
+    defaults: dict[str, Any] = profile.get("defaults") or {}
     match_rules: list[dict[str, Any]] = profile.get("match") or []
     per_rule: dict[str, dict[str, Any]] = profile.get("rules") or {}
     modified_ids: set[str] = set()
@@ -243,7 +247,11 @@ def _apply_profile(
     for rd in rule_dicts:
         rid = rd.get("rule_id", "")
 
-        # Apply match-based overrides (first match wins per field, later ones layer on)
+        if defaults:
+            _apply_overrides(rd, defaults)
+            modified_ids.add(rid)
+
+        # Apply match-based overrides in order; later entries take precedence.
         for match_rule in match_rules:
             where = match_rule.get("where", {})
             overrides = match_rule.get("set", {})
@@ -282,39 +290,152 @@ def _get_profile(args: argparse.Namespace) -> Profile | None:
 # ---------------------------------------------------------------------------
 # build-profile subcommand
 # ---------------------------------------------------------------------------
-def _load_kibana_rule_states(kibana: Any) -> dict[str, bool]:
-    """Read enablement for all installed rules, including prebuilt rules."""
+def _load_kibana_rule_snapshot(kibana: Any) -> dict[str, dict[str, Any]]:
+    """Read states and grouping metadata for all installed detection rules."""
     from kibana import RuleResource
 
-    states: dict[str, bool] = {}
+    snapshot: dict[str, dict[str, Any]] = {}
     with kibana:
         resources = RuleResource.find(per_page=100)
         for resource in resources:
             rule_id = resource.get("rule_id")
             if not isinstance(rule_id, str) or not rule_id.strip():
                 raise ValueError("Kibana returned a rule without a valid rule_id")
-            if rule_id in states:
+            if rule_id in snapshot:
                 raise ValueError(f"Kibana returned duplicate rule_id: {rule_id}")
             enabled = resource.get("enabled")
             if not isinstance(enabled, bool):
                 raise ValueError(f"Kibana rule {rule_id} has no boolean enabled state")
-            states[rule_id] = enabled
+            snapshot[rule_id] = {
+                key: resource[key]
+                for key in ("rule_id", "name", "enabled", "tags", "type", "severity", "risk_score")
+                if key in resource
+            }
         total = getattr(resources, "total", None)
-        if isinstance(total, int) and len(states) != total:
+        if isinstance(total, int) and len(snapshot) != total:
             raise ValueError(
-                f"Incomplete Kibana rule snapshot: expected {total} rules, received {len(states)}"
+                f"Incomplete Kibana rule snapshot: expected {total} rules, received {len(snapshot)}"
             )
-    if not states:
+    if not snapshot:
         raise ValueError("Kibana returned no detection rules; no profile was written")
-    return states
+    return snapshot
 
 
-def _write_profile(path: Path, data: dict[str, Any], *, overwrite: bool) -> None:
+def _group_profile(
+    data: dict[str, Any],
+    catalog: dict[str, dict[str, Any]],
+    captured_states: dict[str, bool],
+) -> tuple[dict[str, Any], bool | None, list[dict[str, Any]], int]:
+    """Replace captured enablement overrides with equivalent tag categories.
+
+    Returns the grouped profile, the generated default state (or None), the
+    generated match entries, and the number of individual enabled overrides
+    that remain.
+    """
+    from profile_grouping import group_rule_states
+
+    rule_ids = list(catalog)
+    expected = copy.deepcopy(list(catalog.values()))
+    _apply_profile(expected, data)
+    desired = {
+        rule_id: rule.get("enabled") is not False
+        for rule_id, rule in zip(rule_ids, expected, strict=True)
+    }
+
+    # Generated matches run after the base defaults and matches but before
+    # per-rule tuning. Use the tags visible at precisely that point, including
+    # tags_append edits. A generated default runs before the base matches, so
+    # it only reaches rules they leave unassigned.
+    base_defaults = data.get("defaults") or {}
+    before_groups = copy.deepcopy(list(catalog.values()))
+    for rule in before_groups:
+        rule.pop("enabled", None)
+    _apply_profile(before_groups, {"defaults": base_defaults, "match": data.get("match")})
+    rule_tags: dict[str, frozenset[str]] = {}
+    for rule_id, rule in zip(rule_ids, before_groups, strict=True):
+        tags = rule.get("tags")
+        rule_tags[rule_id] = frozenset(
+            tag for tag in tags if isinstance(tag, str)
+        ) if isinstance(tags, list) else frozenset()
+    default, matches, exceptions = group_rule_states(
+        rule_tags,
+        {rule_id: desired[rule_id] for rule_id in captured_states},
+        {rule_id: enabled for rule_id, enabled in desired.items() if rule_id not in captured_states},
+        {
+            rule_id: rule["enabled"]
+            for rule_id, rule in zip(rule_ids, before_groups, strict=True)
+            if isinstance(rule.get("enabled"), bool)
+        },
+        # An existing default is preserved like the base match entries.
+        allow_default="enabled" not in base_defaults,
+    )
+
+    grouped = copy.deepcopy(data)
+    overrides = grouped["rules"]
+    for rule_id in captured_states:
+        overrides[rule_id].pop("enabled", None)
+        if not overrides[rule_id]:
+            del overrides[rule_id]
+    for rule_id, enabled in exceptions.items():
+        overrides.setdefault(rule_id, {})["enabled"] = enabled
+    grouped["rules"] = dict(sorted(overrides.items()))
+    if default is not None:
+        grouped["defaults"] = {**base_defaults, "enabled": default}
+    if matches:
+        grouped["match"] = (grouped.get("match") or []) + matches
+    # Write the policy from broad to specific: defaults, matches, exceptions.
+    order = {"defaults": 1, "match": 2, "rules": 3}
+    grouped = {key: grouped[key] for key in sorted(grouped, key=lambda key: order.get(key, 0))}
+
+    actual = copy.deepcopy(list(catalog.values()))
+    _apply_profile(actual, grouped)
+    for rule_id, before, after in zip(rule_ids, expected, actual, strict=True):
+        before_enabled = before.pop("enabled", True) is not False
+        after_enabled = after.pop("enabled", True) is not False
+        if before_enabled != after_enabled or before != after:
+            raise ValueError(f"Grouping changed effective rule {rule_id}; no profile was written")
+    exception_count = sum(isinstance(overrides.get("enabled"), bool) for overrides in grouped["rules"].values())
+    return grouped, default, matches, exception_count
+
+
+def _dump_profile(data: dict[str, Any], rule_names: dict[str, str] | None = None) -> str:
+    """Render a profile as YAML, naming each per-rule override in a comment."""
+    def dump(value: Any) -> str:
+        return yaml.safe_dump(value, sort_keys=False, allow_unicode=True)
+
+    rules = data.get("rules")
+    if not rule_names or not isinstance(rules, dict) or not rules:
+        return dump(data)
+    # PyYAML cannot emit comments, so render each override separately and
+    # annotate its key line. Block mappings concatenate to the same document.
+    parts = []
+    for key, value in data.items():
+        if key != "rules":
+            parts.append(dump({key: value}))
+            continue
+        lines = ["rules:"]
+        for rule_id, overrides in rules.items():
+            entry = dump({rule_id: overrides}).splitlines()
+            name = " ".join(str(rule_names.get(rule_id) or "").split())
+            if name and entry[0].startswith("? "):
+                entry.insert(0, f"# {name}")  # long keys span several lines
+            elif name:
+                entry[0] += f"  # {name}"
+            lines += [f"  {line}" for line in entry]
+        parts.append("\n".join(lines) + "\n")
+    annotated = "".join(parts)
+    # Comments must never change the profile itself.
+    return annotated if yaml.safe_load(annotated) == data else dump(data)
+
+
+def _write_profile(
+    path: Path, data: dict[str, Any], *, overwrite: bool, rule_names: dict[str, str] | None = None,
+) -> None:
     """Publish a complete YAML file without truncating an existing profile."""
     content = (
         "# Generated from Kibana detection rule enablement.\n"
         "# Per-rule enabled overrides take precedence over match entries.\n"
-        + yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+        + _dump_profile(data, rule_names)
     )
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
@@ -368,7 +489,8 @@ def cmd_build_profile(args: argparse.Namespace) -> None:
         print("ERROR: --disable-missing requires local rule directories", file=sys.stderr)
         sys.exit(1)
     rule_dirs = _resolve_dirs(args, profile) if has_sources else []
-    local_ids = {rule.id for rule in _load_rules(rule_dirs)} if has_sources else set()
+    local_rules = _load_rules(rule_dirs) if has_sources else []
+    local_ids = {rule.id for rule in local_rules}
 
     from detection_rules.misc import get_kibana_client
 
@@ -381,7 +503,8 @@ def cmd_build_profile(args: argparse.Namespace) -> None:
             api_key=api_key, kibana_url=kibana_url, space=space,
             ignore_ssl_errors=ignore_ssl,
         )
-        states = _load_kibana_rule_states(kibana)
+        snapshot = _load_kibana_rule_snapshot(kibana)
+        states = {rule_id: rule["enabled"] for rule_id, rule in snapshot.items()}
     except Exception as exc:
         print(f"ERROR: could not read Kibana rule states: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -406,8 +529,33 @@ def cmd_build_profile(args: argparse.Namespace) -> None:
         overrides[rule_id] = {**existing, "enabled": enabled}
     data["rules"] = dict(sorted(overrides.items()))
 
+    if not getattr(args, "no_group", False):
+        # Local metadata is authoritative for rules that will be deployed from
+        # TOML; remote-only rules can still be grouped using Kibana's tags.
+        catalog = dict(snapshot)
+        catalog.update({rule.id: rule.contents.to_api_format() for rule in local_rules})
+        try:
+            data, default, matches, exception_count = _group_profile(data, catalog, captured_states)
+        except (TypeError, ValueError) as exc:
+            print(f"ERROR: could not group profile: {exc}", file=sys.stderr)
+            sys.exit(1)
+        from profile_grouping import describe_where
+
+        print(
+            f"Enablement policy: {len(matches)} category match(es), "
+            f"{exception_count} individual override(s)"
+        )
+        if default is not None:
+            print(f"  default  {'enabled' if default else 'disabled'}")
+        for entry in matches:
+            action = "enable " if entry["set"]["enabled"] else "disable"
+            print(f"  {action}  {describe_where(entry['where'])}")
+
+    # Local definitions are what gets deployed, so their names take priority.
+    rule_names = {rule_id: rule.get("name") for rule_id, rule in snapshot.items()}
+    rule_names.update({rule.id: rule.name for rule in local_rules})
     try:
-        _write_profile(output, data, overwrite=args.overwrite)
+        _write_profile(output, data, overwrite=args.overwrite, rule_names=rule_names)
     except OSError as exc:
         print(f"ERROR: could not write profile: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -1126,6 +1274,10 @@ def main() -> None:
     build_profile_parser.add_argument("--kibana-url", help="Kibana URL (or set KIBANA_URL)")
     build_profile_parser.add_argument("--api-key", help="Kibana API key (or set ELASTIC_API_KEY)")
     build_profile_parser.add_argument("--space", help="Kibana space (or set KIBANA_SPACE)")
+    build_profile_parser.add_argument(
+        "--no-group", action="store_true",
+        help="Keep an explicit enabled/disabled override for every captured rule",
+    )
     build_profile_parser.add_argument(
         "--disable-missing", action="store_true",
         help="Disable local rules absent from Kibana (default: leave them unchanged)",

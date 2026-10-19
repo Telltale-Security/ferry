@@ -94,6 +94,45 @@ class ProfilePathTests(unittest.TestCase):
 
 
 class ProfileOverlayTests(unittest.TestCase):
+    def test_defaults_apply_before_match_entries_and_rule_overrides(self) -> None:
+        profile = {
+            "defaults": {"enabled": False, "severity": "low"},
+            "match": [{"where": {"tags_contain_any": ["OS: Linux"]}, "set": {"enabled": True}}],
+            "rules": {"three": {"enabled": True}},
+        }
+        rules = [
+            {"rule_id": "one", "tags": ["OS: Linux"]},
+            {"rule_id": "two", "tags": ["OS: macOS"], "enabled": True},
+            {"rule_id": "three", "tags": ["OS: macOS"]},
+        ]
+
+        disabled, modified = cli._apply_profile(rules, profile)
+
+        self.assertEqual([rule["enabled"] for rule in rules], [True, False, True])
+        self.assertEqual({rule["severity"] for rule in rules}, {"low"})
+        self.assertEqual((disabled, modified), (1, 3))
+
+    def test_defaults_must_be_a_mapping(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.yml"
+            path.write_text("defaults:\n  - enabled\n", encoding="utf-8")
+            with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+                cli._load_profile(str(path))
+        self.assertIn("'defaults' key in profile must be a mapping", stderr.getvalue())
+
+    def test_tag_replacement_and_append_do_not_mutate_profile_or_other_rules(self) -> None:
+        profile = {"match": [
+            {"where": {"tags_contain_all": []}, "set": {"tags": ["Base"]}},
+            {"where": {"tags_contain_all": ["Base"]}, "set": {"tags_append": ["Reviewed"]}},
+        ]}
+        rules = [{"rule_id": "one"}, {"rule_id": "two"}]
+
+        cli._apply_profile(rules, profile)
+
+        self.assertEqual([rule["tags"] for rule in rules], [["Base", "Reviewed"], ["Base", "Reviewed"]])
+        self.assertEqual(profile["match"][0]["set"]["tags"], ["Base"])
+        self.assertIsNot(rules[0]["tags"], rules[1]["tags"])
+
     def test_per_rule_override_wins_over_layered_match_rules(self) -> None:
         rules = [
             {

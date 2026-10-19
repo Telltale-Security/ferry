@@ -23,9 +23,18 @@ telemetry:
 # Profiles are applied to API-format rule dicts *after* loading from TOML
 # and *before* importing into Kibana, so upstream rule files stay untouched.
 #
-# Two sections:
-#   match:  - select rules by properties and apply bulk overrides
-#   rules:  - per-rule overrides by rule_id (take precedence over match)
+# Three sections, applied in this order:
+#   defaults: - overrides applied to every rule
+#   match:    - select rules by properties and apply bulk overrides
+#   rules:    - per-rule overrides by rule_id (take precedence over match)
+
+# ---------------------------------------------------------------------------
+# Defaults: applied to every rule before the match entries. Accepts the same
+# overrides as a match entry's "set".
+# ---------------------------------------------------------------------------
+
+# defaults:
+#   enabled: false   # disable everything that no match entry enables
 
 # ---------------------------------------------------------------------------
 # Match rules: select by properties, apply overrides to all matching rules.
