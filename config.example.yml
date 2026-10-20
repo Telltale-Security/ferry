@@ -19,6 +19,12 @@ pull_directory: ../detection-rules/rules/pulled
 # Profile used when --profile is not given.
 profile: profiles/example.yml
 
+# Keep existing Kibana rule exception attachments when pushing (default: true).
+# Set false to use local exceptions_list references instead; omitted or empty
+# local references will detach existing exception lists from updated rules.
+# Exception list contents are never overwritten by this tooling.
+preserve_exceptions: true
+
 # Connection settings. Leave them out to use KIBANA_URL, KIBANA_SPACE and
 # ELASTICSEARCH_URL from .env instead.
 # kibana:
@@ -46,3 +52,11 @@ telemetry:
   # inside this window.
   lookback: 24h
   timestamp_field: "@timestamp"
+  # Bound parallel mapping requests and concurrent searches within each batch.
+  workers: 4
+  msearch_batch_size: 20
+  # Cache only mappings, never document observations. Seconds; 0 disables it.
+  # Use --refresh-mappings after changing mappings, aliases or access rights.
+  mapping_cache_ttl: 300
+  # Skip disabled-rule readiness advice to reduce the number of index scopes.
+  enabled_only: false

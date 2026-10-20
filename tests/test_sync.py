@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import io
 import os
 import tempfile
@@ -41,6 +42,52 @@ def kibana_rule(rule_id, *, enabled, **changes):
 def loaded(source):
     """A rule as the loader returns it."""
     return LocalRule(source["rule_id"], source["name"], Path(f"/rules/{source['rule_id']}.toml"), dict(source))
+
+
+EXCEPTION_REFS = [
+    {"id": "default-id", "list_id": "rule-exceptions", "type": "rule_default", "namespace_type": "single"},
+    {"id": "shared-id", "list_id": "shared-exceptions", "type": "detection", "namespace_type": "single"},
+    {"id": "endpoint-id", "list_id": "endpoint_list", "type": "endpoint", "namespace_type": "agnostic"},
+]
+
+
+class ExceptionPreservationTests(unittest.TestCase):
+    def test_preserved_references_do_not_trigger_content_updates_or_mutate_inputs(self):
+        for local_refs in (None, [], [EXCEPTION_REFS[1]]):
+            with self.subTest(local_refs=local_refs):
+                local = [local_rule("existing", enabled=True)]
+                if local_refs is not None:
+                    local[0]["exceptions_list"] = local_refs
+                remote = {"existing": kibana_rule("existing", enabled=True, exceptions_list=EXCEPTION_REFS)}
+                original_local, original_remote = copy.deepcopy(local), copy.deepcopy(remote)
+                prepared = sync.prepare_push_payloads(local, remote)
+
+                self.assertEqual(prepared[0]["exceptions_list"], EXCEPTION_REFS)
+                plan = sync.plan_push(prepared, remote, push_all=False)
+                self.assertTrue(plan.is_empty)
+                self.assertEqual(local, original_local)
+                self.assertEqual(remote, original_remote)
+                prepared[0]["exceptions_list"][0]["list_id"] = "changed-copy"
+                self.assertEqual(remote, original_remote)
+
+    def test_existing_rules_with_no_attachments_ignore_local_references(self):
+        local = [local_rule("existing", enabled=True, exceptions_list=EXCEPTION_REFS)]
+        for remote_refs in (None, []):
+            with self.subTest(remote_refs=remote_refs):
+                remote = {"existing": kibana_rule("existing", enabled=True)}
+                if remote_refs is None:
+                    remote["existing"].pop("exceptions_list")
+                prepared = sync.prepare_push_payloads(local, remote)
+                self.assertEqual(prepared[0]["exceptions_list"], [])
+                self.assertTrue(sync.plan_push(prepared, remote, push_all=False).is_empty)
+
+    def test_new_rules_keep_local_references_in_either_mode(self):
+        local = [local_rule("new", enabled=True, exceptions_list=EXCEPTION_REFS)]
+        for preserve in (True, False):
+            with self.subTest(preserve=preserve):
+                prepared = sync.prepare_push_payloads(local, {}, preserve_exceptions=preserve)
+                self.assertEqual(prepared[0]["exceptions_list"], EXCEPTION_REFS)
+                self.assertEqual(len(sync.plan_push(prepared, {}, push_all=False).create), 1)
 
 
 class PlanPushTests(unittest.TestCase):
@@ -199,14 +246,18 @@ class PushCommandTests(unittest.TestCase):
             "mac-on-in-kibana": kibana_rule("mac-on-in-kibana", enabled=True, tags=["OS: macOS"]),
         }
 
-    def run_push(self, *arguments, after=None, interactive=False, answers=()):
+    def run_push(self, *arguments, after=None, interactive=False, answers=(), before_apply=None, refresh=True):
         output = io.StringIO()
-        fetches = [self.before] + ([after] if after is not None else [])
+        fetches = [self.before]
+        if after is not None:
+            if refresh:
+                fetches.append(self.before if before_apply is None else before_apply)
+            fetches.append(after)
         with (
             patch.dict(os.environ, {"KIBANA_URL": "https://kibana.example", "ELASTIC_API_KEY": "key"}, clear=True),
             patch.object(sync, "load_rules", return_value=self.rules),
             patch.object(sync, "kibana_client", return_value=object()),
-            patch.object(sync, "fetch_rules", side_effect=fetches),
+            patch.object(sync, "fetch_rules", side_effect=fetches) as self.fetcher,
             patch.object(sync, "import_rules", return_value=ImportResult(imported=["linux-new"])) as importer,
             patch.object(sync, "set_enabled", return_value=BulkResult(succeeded=1)) as setter,
             patch.object(sync, "is_interactive", return_value=interactive),
@@ -281,7 +332,7 @@ class PushCommandTests(unittest.TestCase):
             patch.dict(os.environ, {"KIBANA_URL": "https://kibana.example", "ELASTIC_API_KEY": "key"}, clear=True),
             patch.object(sync, "load_rules", return_value=self.rules),
             patch.object(sync, "kibana_client", return_value=object()),
-            patch.object(sync, "fetch_rules", side_effect=[self.before, after]),
+            patch.object(sync, "fetch_rules", side_effect=[self.before, self.before, after]),
             patch.object(sync, "import_rules", return_value=ImportResult(errors=["[linux-new] (400) bad"])),
             patch.object(sync, "set_enabled", return_value=BulkResult(failed=1, errors=["boom"])),
             contextlib.redirect_stdout(output),
@@ -356,7 +407,8 @@ class PushCommandTests(unittest.TestCase):
             source = local_rule(f"linux-new-{index:02}")
             self.rules.append(loaded(source))
         # The log must already contain the complete plan when application starts.
-        def apply(_kibana, _plan, _local):
+        def apply(_kibana, _plan, _local, *, preserve_exceptions):
+            self.assertTrue(preserve_exceptions)
             saved = next(self.changelog_dir.glob("push-*.log")).read_text(encoding="utf-8")
             self.assertIn("[linux-new-24]", saved)
             self.assertIn('-   process.name == "cmd.exe"', saved)
@@ -410,6 +462,78 @@ class PushCommandTests(unittest.TestCase):
         self.assertTrue(any("ToolError" in text and "read failed after import" in text for text in logs))
         self.assertTrue(any("KeyboardInterrupt" in text for text in logs))
         self.assertTrue(all("Some changes may have been applied" in text for text in logs))
+
+    def test_default_push_ignores_exception_only_differences(self):
+        self.rules = [loaded(local_rule("existing", enabled=True))]
+        self.before = {"existing": kibana_rule("existing", enabled=True, exceptions_list=EXCEPTION_REFS)}
+        code, text, importer, setter = self.run_push("--force")
+
+        self.assertEqual(code, 0)
+        self.assertIn("Kibana already matches", text)
+        self.assertIn("Exception attachments: preserve existing Kibana attachments", text)
+        importer.assert_not_called()
+        setter.assert_not_called()
+        self.assertEqual(self.fetcher.call_count, 1)
+        self.assertFalse(self.changelog_dir.exists())
+
+    def test_push_preserves_refreshed_attachments_over_profile_overrides(self):
+        self.rules = [loaded(local_rule("existing", enabled=True, query="new query"))]
+        self.profile.write_text(yaml.safe_dump({"rules": {"existing": {"exceptions_list": []}}}), encoding="utf-8")
+        self.before = {"existing": kibana_rule("existing", enabled=True, exceptions_list=EXCEPTION_REFS[:1])}
+        current = {"existing": {**self.before["existing"], "exceptions_list": EXCEPTION_REFS}}
+        after = {"existing": {**current["existing"], "query": "new query"}}
+        code, text, importer, _ = self.run_push("--force", before_apply=current, after=after)
+
+        self.assertEqual(code, 0)
+        imported = importer.call_args.args[1]
+        self.assertEqual(len(imported), 1)
+        self.assertEqual(imported[0]["query"], "new query")
+        self.assertEqual(imported[0]["exceptions_list"], EXCEPTION_REFS)
+        self.assertEqual(self.fetcher.call_count, 3)
+        self.assertNotIn("exceptions_list", text)
+        saved = next(self.changelog_dir.glob("push-*.log")).read_text(encoding="utf-8")
+        self.assertIn("Exception attachments: preserve existing Kibana attachments", saved)
+        self.assertNotIn("exceptions_list", saved)
+
+    def test_push_can_explicitly_replace_or_remove_exception_attachments(self):
+        config_path = self.root / "config.yml"
+        config_path.write_text("preserve_exceptions: false\n", encoding="utf-8")
+        for local_refs in (None, [], [EXCEPTION_REFS[1]]):
+            with self.subTest(local_refs=local_refs):
+                source = local_rule("existing", enabled=True)
+                if local_refs is not None:
+                    source["exceptions_list"] = local_refs
+                self.rules = [loaded(source)]
+                self.before = {"existing": kibana_rule("existing", enabled=True, exceptions_list=EXCEPTION_REFS)}
+                after = {"existing": {**self.before["existing"], "exceptions_list": local_refs or []}}
+                code, text, importer, _ = self.run_push(
+                    "--config", str(config_path), "--force", after=after, refresh=False,
+                )
+
+                self.assertEqual(code, 0)
+                imported = importer.call_args.args[1]
+                self.assertEqual(imported[0].get("exceptions_list", []), local_refs or [])
+                self.assertEqual(self.fetcher.call_count, 2)
+                self.assertIn("Exception attachments: use local definitions", text)
+                self.assertIn("exceptions_list", text)
+        for path in self.changelog_dir.glob("push-*.log"):
+            saved = path.read_text(encoding="utf-8")
+            self.assertIn("Exception attachments: use local definitions", saved)
+            self.assertIn("exceptions_list", saved)
+
+    def test_preservation_refresh_failure_prevents_import(self):
+        with (
+            patch.object(sync, "fetch_rules", side_effect=[self.before, ToolError("refresh failed")]),
+            patch.object(sync, "load_rules", return_value=self.rules),
+            patch.object(sync, "kibana_client", return_value=object()),
+            patch.object(sync, "import_rules") as importer,
+            patch.dict(os.environ, {"KIBANA_URL": "https://kibana.example"}, clear=True),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            with self.assertRaisesRegex(ToolError, "refresh failed"):
+                sync.main(["push", "--rules-dir", str(self.root / "rules"), "--profile", str(self.profile), "--force"])
+        importer.assert_not_called()
 
 
 class PullDirectoryTests(unittest.TestCase):

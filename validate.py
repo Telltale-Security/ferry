@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import sys
 import textwrap
+import time
+import warnings
 from collections.abc import Sequence
 
 from detection_tooling import ToolError
-from detection_tooling.cli import add_common_arguments, load, run, selected_profile
+from detection_tooling.cli import add_common_arguments, load, resolve_cli_path, run, selected_profile
 from detection_tooling.config import Config
 from detection_tooling.elastic import (
     elasticsearch_client,
@@ -18,6 +21,20 @@ from detection_tooling.elastic import (
 )
 from detection_tooling.profiles import apply_profile, is_enabled
 from detection_tooling.rules import describe_load, load_rule_files, load_rules, payloads, print_sources
+
+
+def _nonnegative_int(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be an integer >= 0")
+    return number
+
+
+def _positive_int(value: str) -> int:
+    number = _nonnegative_int(value)
+    if number == 0:
+        raise argparse.ArgumentTypeError("must be an integer >= 1")
+    return number
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -42,6 +59,18 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     telemetry_parser.add_argument("--lookback", help="observation window, e.g. 7d (default: 24h)")
     telemetry_parser.add_argument("--timestamp-field", help="timestamp field (default: @timestamp)")
     telemetry_parser.add_argument("--timeout", type=int, default=60, help="Elasticsearch timeout in seconds")
+    telemetry_parser.add_argument("--workers", type=_positive_int, help="concurrent mapping requests/searches (default: 4)")
+    telemetry_parser.add_argument("--msearch-batch-size", type=_positive_int, help="scopes per search request (default: 20)")
+    telemetry_parser.add_argument(
+        "--enabled-only", action=argparse.BooleanOptionalAction, default=None,
+        help="skip disabled-rule telemetry advice (default: false)",
+    )
+    telemetry_parser.add_argument(
+        "--mapping-cache-ttl", type=_nonnegative_int, metavar="SECONDS",
+        help="reuse mapping results this long; 0 disables mapping cache (default: 300)",
+    )
+    telemetry_parser.add_argument("--refresh-mappings", action="store_true", help="refresh cached mappings for this run")
+    telemetry_parser.add_argument("--report-dir", metavar="PATH", help="directory for saved telemetry reports (default: reports/telemetry)")
     return parser.parse_args(argv)
 
 
@@ -53,6 +82,7 @@ def check_rules(config: Config, args: argparse.Namespace) -> int:
     # every file that fails rather than stopping at the first one.
     result = load_rule_files(dirs, use_cache=args.use_cache)
     print(describe_load(result) + "\n")
+    print(f"Timings: rule loading {result.seconds:.2f}s\n")
     rules, failures = result.rules, result.failures
     if not rules and not failures:
         print("No rules found.")
@@ -84,8 +114,34 @@ def check_rules(config: Config, args: argparse.Namespace) -> int:
 
 
 def check_telemetry(config: Config, args: argparse.Namespace) -> int:
-    from detection_tooling.telemetry import print_disabled_rule_warnings, print_report, validate_telemetry
+    if not config.ignore_ssl_errors:
+        return _check_telemetry(config, args)
 
+    from elastic_transport import SecurityWarning
+    from urllib3.exceptions import InsecureRequestWarning
+
+    # Both client creation and individual requests warn about the same setting.
+    # Keep one clear notice for this run, and restore normal filters afterwards.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", InsecureRequestWarning)
+        warnings.filterwarnings(
+            "ignore",
+            message=r"Connecting to .* using TLS with verify_certs=False is insecure",
+            category=SecurityWarning,
+        )
+        print(
+            "WARNING: TLS certificate verification is disabled (ignore_ssl_errors=true).",
+            file=sys.stderr,
+        )
+        return _check_telemetry(config, args)
+
+
+def _check_telemetry(config: Config, args: argparse.Namespace) -> int:
+    from detection_tooling.telemetry import TelemetryStats, validate_telemetry
+    from detection_tooling.telemetry_cache import MappingCache
+    from detection_tooling.telemetry_report import present_telemetry_report
+
+    started = time.perf_counter()
     profile = None
     if args.from_kibana:
         print(f"Loading enabled detection rules from {kibana_target(config)} ...")
@@ -99,15 +155,25 @@ def check_telemetry(config: Config, args: argparse.Namespace) -> int:
             print(f"Profile: {modified} rule(s) modified, {disabled} disabled")
         enabled = sum(1 for rule in rule_dicts if is_enabled(rule))
         print(f"Checking {enabled} enabled rule(s)\n")
+    load_seconds = time.perf_counter() - started
 
     settings = config.telemetry
     fallback_patterns = args.fallback_index_patterns or settings.fallback_index_patterns
     lookback = args.lookback or settings.lookback
     timestamp_field = args.timestamp_field or settings.timestamp_field
+    workers = args.workers if args.workers is not None else settings.workers
+    batch_size = args.msearch_batch_size if args.msearch_batch_size is not None else settings.msearch_batch_size
+    cache_ttl = args.mapping_cache_ttl if args.mapping_cache_ttl is not None else settings.mapping_cache_ttl
+    enabled_only = args.enabled_only if args.enabled_only is not None else settings.enabled_only
 
     # With a profile, disabled rules are checked too, to point out disabled
     # rules whose telemetry is already available.
-    checked = rule_dicts if profile else [rule for rule in rule_dicts if is_enabled(rule)]
+    checked = rule_dicts if profile and not enabled_only else [rule for rule in rule_dicts if is_enabled(rule)]
+    stats = TelemetryStats()
+    mapping_cache = MappingCache(
+        endpoint=config.elasticsearch_url, cloud_id=config.cloud_id,
+        api_key=config.require_api_key(), ttl=cache_ttl, refresh=args.refresh_mappings,
+    )
     client = elasticsearch_client(config, timeout=args.timeout)
     try:
         with client:
@@ -117,17 +183,27 @@ def check_telemetry(config: Config, args: argparse.Namespace) -> int:
                 fallback_index_patterns=fallback_patterns,
                 lookback=lookback,
                 timestamp_field=timestamp_field,
+                workers=workers,
+                msearch_batch_size=batch_size,
+                mapping_cache=mapping_cache,
+                stats=stats,
             )
     except Exception as exc:
         raise ToolError(f"telemetry validation failed: {exc}") from exc
 
-    if profile:
-        print_disabled_rule_warnings(checked, checks)
-        checks = [check for rule, check in zip(checked, checks, strict=True) if is_enabled(rule)]
-    if not checks:
-        print("Result: UNKNOWN - there are no enabled rules to validate.")
-        return 1
-    return 0 if print_report(checks, lookback=lookback, timestamp_field=timestamp_field) else 1
+    extra_lines = (
+        f"Timings: rule loading {load_seconds:.2f}s, mapping checks {stats.mapping_seconds:.2f}s, "
+        f"document searches {stats.search_seconds:.2f}s",
+        f"Telemetry work: {stats.scopes} index scopes, {stats.mapping_requests} mapping requests, "
+        f"{stats.mapping_cache_hits} mapping cache hits, {stats.search_requests} multi-search requests "
+        f"(up to {workers} concurrent searches, {batch_size} scopes per batch)",
+    )
+    return 0 if present_telemetry_report(
+        config, checked, checks, from_kibana=args.from_kibana,
+        include_disabled=bool(profile) and not enabled_only,
+        lookback=lookback, timestamp_field=timestamp_field, extra_lines=extra_lines,
+        report_dir=resolve_cli_path(args.report_dir) if args.report_dir else None,
+    ) else 1
 
 
 def main(argv: Sequence[str] | None = None) -> int:

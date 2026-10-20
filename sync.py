@@ -178,6 +178,25 @@ def _update(
     )
 
 
+def prepare_push_payloads(
+    local: list[dict[str, Any]], remote: dict[str, dict[str, Any]], *, preserve_exceptions: bool = True,
+) -> list[dict[str, Any]]:
+    """Keep existing exception attachments in the payloads used to plan and import.
+
+    A missing exceptions_list in an imported rule removes its attachments.
+    New rules use their local references; existing rules keep Kibana's exact
+    references unless preservation is explicitly disabled. Inputs are unchanged.
+    """
+    prepared = []
+    for payload in local:
+        rule = payload.copy()
+        existing = remote.get(rule["rule_id"])
+        if preserve_exceptions and existing is not None:
+            rule["exceptions_list"] = copy.deepcopy(existing.get("exceptions_list") or [])
+        prepared.append(rule)
+    return prepared
+
+
 def plan_push(
     local: list[dict[str, Any]],
     remote: dict[str, dict[str, Any]],
@@ -185,7 +204,7 @@ def plan_push(
     push_all: bool,
     base: dict[str, dict[str, Any]] | None = None,
 ) -> PushPlan:
-    """Work out what push changes, given profile-applied local rules and Kibana's rules.
+    """Work out what push changes, given prepared import payloads and Kibana's rules.
 
     ``base`` maps rule_id to the rule before the profile was applied; it is
     used to point out which differences come from profile overrides.
@@ -351,6 +370,9 @@ def render_changelog(
         print(f"Target: {kibana_target(config)}")
         print(f"Config: {config.path or '(environment / command line)'}")
         print(f"Profile: {config.profile or '(none)'}")
+        policy = ("preserve existing Kibana attachments" if config.preserve_exceptions else
+                  "use local definitions (existing attachments may be removed)")
+        print(f"Exception attachments: {policy}")
         print("Rule directories:")
         for directory in config.rule_dirs:
             print(f"  {directory}")
@@ -381,13 +403,20 @@ def confirm_push(changelog: str) -> bool:
             print("Choose y, n, or r.")
 
 
-def apply_plan(kibana: Any, plan: PushPlan, local: list[dict[str, Any]]) -> bool:
+def apply_plan(
+    kibana: Any, plan: PushPlan, local: list[dict[str, Any]], *, preserve_exceptions: bool = True,
+) -> bool:
     """Import new and changed rules, then set enabled states. Returns success."""
     by_id = {payload["rule_id"]: payload for payload in local}
     succeeded = True
 
     to_import = [by_id[change.rule_id] for change in plan.create + plan.update]
     if to_import:
+        if preserve_exceptions:
+            # The user may spend time reviewing the plan. Preserve attachments
+            # as they exist now, including those on rules created in the meantime.
+            print("Refreshing exception attachments from Kibana ...")
+            to_import = prepare_push_payloads(to_import, fetch_rules(kibana))
         print(f"Importing {len(to_import)} rule(s) ...")
         for payload in to_import:
             payload["enabled"] = is_enabled(payload)
@@ -440,7 +469,9 @@ def push(config: Config, args: argparse.Namespace) -> int:
     kibana = kibana_client(config)
     target = kibana_target(config)
     print(f"Reading the rules in {target} ...")
-    plan = plan_push(local, fetch_rules(kibana), push_all=args.push_all, base=base)
+    remote = fetch_rules(kibana)
+    local = prepare_push_payloads(local, remote, preserve_exceptions=config.preserve_exceptions)
+    plan = plan_push(local, remote, push_all=args.push_all, base=base)
     print()
     interactive = is_interactive()
     paged = interactive and not args.force and not plan.is_empty
@@ -471,7 +502,7 @@ def push(config: Config, args: argparse.Namespace) -> int:
         with redirect_stdout(Tee(sys.stdout, log)), redirect_stderr(Tee(sys.stderr, log)):
             print(f"Applying changes to {target} ...", flush=True)
             try:
-                succeeded = apply_plan(kibana, plan, local)
+                succeeded = apply_plan(kibana, plan, local, preserve_exceptions=config.preserve_exceptions)
             except (Exception, KeyboardInterrupt) as exc:
                 print(f"\nPush stopped ({type(exc).__name__}): {exc}. Some changes may have been applied.",
                       file=sys.stderr)

@@ -161,6 +161,9 @@ activemq-data/
 # Per-run push changelogs
 /changelogs/
 
+# Per-run validation reports
+/reports/
+
 # Environments
 .env
 .envrc

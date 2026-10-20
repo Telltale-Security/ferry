@@ -1,4 +1,4 @@
-"""Terminal review and persistent records of push runs."""
+"""Terminal viewers and persistent records of tool runs."""
 
 from __future__ import annotations
 
@@ -35,21 +35,26 @@ def supports_color() -> bool:
 
 def show_changelog(text: str) -> None:
     """Keep the review on a separate screen until the user presses q."""
+    show_text(text, title="Changelog")
+
+
+def show_text(text: str, *, title: str = "Report") -> None:
+    """Show colored text on a scrollable screen, restoring the terminal on q."""
     pager = shutil.which("less")
     if not pager:
-        raise ToolError("interactive changelog review requires less; install less or use --dry-run > preview.txt")
+        raise ToolError("interactive viewing requires less; install less or redirect output to a file")
     try:
         result = subprocess.run(
             [pager, "-R", "-+F", "-+E", "-+X", "-P",
-             "Changelog | arrows or PgUp/PgDn to scroll | / to search | q to return"],
+             f"{title} | arrows or PgUp/PgDn to scroll | / to search | q to return"],
             input=text, text=True, encoding="utf-8",
             # Ignore personal auto-exit options: even a short review needs q.
             env={**os.environ, "LESS": ""},
         )
     except OSError as exc:
-        raise ToolError(f"could not open the changelog viewer: {exc}") from exc
+        raise ToolError(f"could not open the {title.lower()} viewer: {exc}") from exc
     if result.returncode:
-        raise ToolError(f"changelog viewer exited with status {result.returncode}")
+        raise ToolError(f"{title.lower()} viewer exited with status {result.returncode}")
 
 
 class Tee:

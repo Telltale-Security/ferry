@@ -114,6 +114,7 @@ class ChangeRulesTests(unittest.TestCase):
 
         self.assertEqual(post.call_count, 2)
         self.assertEqual(post.call_args.kwargs["params"]["overwrite"], "true")
+        self.assertEqual(post.call_args.kwargs["params"]["overwrite_exceptions"], "false")
         self.assertEqual(len(result.imported), 119)
         self.assertNotIn("rule-5", result.imported)
         self.assertEqual(result.errors, ["[rule-5] (400) bad query"])

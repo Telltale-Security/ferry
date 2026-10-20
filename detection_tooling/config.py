@@ -23,10 +23,14 @@ DEFAULT_CONFIG = TOOL_ROOT / "config.yml"
 SECTIONS = {
     "kibana": ("url", "space"),
     "elasticsearch": ("url",),
-    "telemetry": ("fallback_index_patterns", "lookback", "timestamp_field"),
+    "telemetry": (
+        "fallback_index_patterns", "lookback", "timestamp_field", "workers",
+        "msearch_batch_size", "mapping_cache_ttl", "enabled_only",
+    ),
 }
 TOP_LEVEL_KEYS = (
-    "rule_dirs", "pull_directory", "profile", "cloud_id", "api_key_env", "ignore_ssl_errors", *SECTIONS,
+    "rule_dirs", "pull_directory", "profile", "cloud_id", "api_key_env", "ignore_ssl_errors",
+    "preserve_exceptions", *SECTIONS,
 )
 
 
@@ -35,6 +39,10 @@ class Telemetry:
     fallback_index_patterns: tuple[str, ...] = ()
     lookback: str = "24h"
     timestamp_field: str = "@timestamp"
+    workers: int = 4
+    msearch_batch_size: int = 20
+    mapping_cache_ttl: int = 300
+    enabled_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -49,6 +57,7 @@ class Config:
     cloud_id: str | None = None
     api_key_env: str = "ELASTIC_API_KEY"
     ignore_ssl_errors: bool = False
+    preserve_exceptions: bool = True
     telemetry: Telemetry = field(default_factory=Telemetry)
 
     @property
@@ -78,6 +87,13 @@ def _string(data: dict[str, Any], key: str, where: str) -> str | None:
     if not isinstance(value, str) or not value.strip():
         raise ToolError(f"{where}{key} must be a non-empty string")
     return value.strip()
+
+
+def _integer(data: dict[str, Any], key: str, where: str, default: int, minimum: int = 1) -> int:
+    value = data.get(key, default)
+    if type(value) is not int or value < minimum:
+        raise ToolError(f"{where}{key} must be an integer >= {minimum}")
+    return value
 
 
 def _read_file(path: Path) -> dict[str, Any]:
@@ -161,6 +177,14 @@ def load_config(
     elif not isinstance(ignore_ssl, bool):
         raise ToolError(f"{where}ignore_ssl_errors must be true or false")
 
+    preserve_exceptions = data.get("preserve_exceptions", True)
+    if not isinstance(preserve_exceptions, bool):
+        raise ToolError(f"{where}preserve_exceptions must be true or false")
+
+    enabled_only = telemetry.get("enabled_only", False)
+    if not isinstance(enabled_only, bool):
+        raise ToolError(f"{where}telemetry.enabled_only must be true or false")
+
     def env(name: str) -> str | None:
         return os.environ.get(name, "").strip() or None
 
@@ -175,9 +199,14 @@ def load_config(
         cloud_id=_string(data, "cloud_id", where) or env("ELASTIC_CLOUD_ID"),
         api_key_env=_string(data, "api_key_env", where) or "ELASTIC_API_KEY",
         ignore_ssl_errors=ignore_ssl,
+        preserve_exceptions=preserve_exceptions,
         telemetry=Telemetry(
             fallback_index_patterns=tuple(value.strip() for value in patterns),
             lookback=_string(telemetry, "lookback", f"{where}telemetry.") or "24h",
             timestamp_field=_string(telemetry, "timestamp_field", f"{where}telemetry.") or "@timestamp",
+            workers=_integer(telemetry, "workers", f"{where}telemetry.", 4),
+            msearch_batch_size=_integer(telemetry, "msearch_batch_size", f"{where}telemetry.", 20),
+            mapping_cache_ttl=_integer(telemetry, "mapping_cache_ttl", f"{where}telemetry.", 300, 0),
+            enabled_only=enabled_only,
         ),
     )

@@ -93,6 +93,22 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.telemetry.lookback, "7d")
         self.assertEqual(config.telemetry.fallback_index_patterns, ("logs-*",))
 
+    def test_telemetry_performance_defaults_and_configuration(self):
+        defaults = load_config().telemetry
+        self.assertEqual((defaults.workers, defaults.msearch_batch_size, defaults.mapping_cache_ttl), (4, 20, 300))
+        self.assertFalse(defaults.enabled_only)
+        settings = load_config(str(self.write(
+            "telemetry:\n  workers: 2\n  msearch_batch_size: 8\n  mapping_cache_ttl: 0\n  enabled_only: true\n"
+        ))).telemetry
+        self.assertEqual((settings.workers, settings.msearch_batch_size, settings.mapping_cache_ttl), (2, 8, 0))
+        self.assertTrue(settings.enabled_only)
+
+    def test_exception_preservation_is_on_by_default_and_can_be_disabled(self) -> None:
+        self.assertTrue(load_config().preserve_exceptions)
+        self.assertTrue(load_config(str(self.write("{}\n"))).preserve_exceptions)
+        self.assertTrue(load_config(str(self.write("preserve_exceptions: true\n"))).preserve_exceptions)
+        self.assertFalse(load_config(str(self.write("preserve_exceptions: false\n"))).preserve_exceptions)
+
     def test_rejects_invalid_configs(self) -> None:
         cases = [
             ("rules: {}\n", "unknown config key"),
@@ -101,7 +117,18 @@ class ConfigTests(unittest.TestCase):
             ("rule_dirs: ../repos/first/rules\n", "rule_dirs must be a list"),
             ("rule_dirs: [../missing]\n", "rule directories do not exist"),
             ("ignore_ssl_errors: yes please\n", "ignore_ssl_errors must be true or false"),
+            ('preserve_exceptions: "false"\n', "preserve_exceptions must be true or false"),
+            ('preserve_exceptions: "true"\n', "preserve_exceptions must be true or false"),
+            ("preserve_exceptions: null\n", "preserve_exceptions must be true or false"),
+            ("preserve_exceptions: 0\n", "preserve_exceptions must be true or false"),
+            ("preserve_exceptions: []\n", "preserve_exceptions must be true or false"),
             ("telemetry:\n  fallback_index_patterns: logs-*\n", "fallback_index_patterns must be a list"),
+            ("telemetry:\n  workers: 0\n", "workers must be an integer >= 1"),
+            ("telemetry:\n  workers: true\n", "workers must be an integer >= 1"),
+            ("telemetry:\n  msearch_batch_size: 0\n", "msearch_batch_size must be an integer >= 1"),
+            ("telemetry:\n  mapping_cache_ttl: -1\n", "mapping_cache_ttl must be an integer >= 0"),
+            ('telemetry:\n  mapping_cache_ttl: "300"\n', "mapping_cache_ttl must be an integer >= 0"),
+            ('telemetry:\n  enabled_only: "false"\n', "enabled_only must be true or false"),
             ("- not a mapping\n", "must be a mapping"),
         ]
         for text, message in cases:

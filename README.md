@@ -95,10 +95,15 @@ kibana:
 elasticsearch:
   url: https://acme-es:9200
 api_key_env: ACME_ELASTIC_API_KEY  # default: ELASTIC_API_KEY
+preserve_exceptions: true        # retain Kibana exception attachments on push
 telemetry:
   fallback_index_patterns: [logs-*]
   lookback: 24h
   timestamp_field: "@timestamp"
+  workers: 4
+  msearch_batch_size: 20
+  mapping_cache_ttl: 300
+  enabled_only: false
 ```
 
 API keys are never stored in the config. They come from the environment or
@@ -277,6 +282,25 @@ python sync.py push --dry-run --verbose --diff > preview.txt  # full plain-text 
 When input or output is redirected, push prints a plain-text dry run without
 prompting. `--force` explicitly applies changes in unattended runs.
 
+Existing rules keep their Kibana exception attachments by default, including
+rule-specific and shared exception lists. Local or profile changes to
+`exceptions_list` are ignored for existing rules while preservation is enabled.
+Attachments are refreshed immediately before importing, so changes made while
+reviewing the plan are also kept. New rules use their local exception references.
+
+To let local rules and profile overrides control exception attachments, set this
+in the environment config:
+
+```yaml
+preserve_exceptions: false  # default: true
+```
+
+With `false`, missing or empty local `exceptions_list` references detach existing
+exception lists from updated rules. The preview and saved changelog show the
+selected policy and any planned attachment changes. Exception list contents and
+items are never overwritten by push (`overwrite_exceptions=false`); this option
+controls which lists are attached to each rule.
+
 Which rules are pushed:
 
 - **By default:** only the rules the profile enables are created or updated. Rules the profile disables aren't pushed, but if they already exist in Kibana and are enabled there, they're disabled.
@@ -374,6 +398,7 @@ Elasticsearch:
 ```bash
 python validate.py telemetry                  # local rules with the profile applied
 python validate.py telemetry --from-kibana    # the rules currently enabled in Kibana
+python validate.py telemetry --enabled-only   # skip readiness advice for disabled rules
 ```
 
 A field is available only when it's mapped with exactly the declared type and
@@ -382,10 +407,45 @@ without `index` metadata use the config's `telemetry.fallback_index_patterns`.
 With a profile, the command also warns about disabled rules whose telemetry is
 fully available.
 
+Equivalent positive index-pattern lists share a scope, even when reordered or
+duplicated. Scopes containing exclusions or date math keep their original
+order. Mapping checks use four concurrent requests by default. Document
+checks use `_msearch` batches of 20 scopes, with at most four concurrent
+searches and one shard request per node for each search. Set `--workers` and
+`--msearch-batch-size` (or the matching `telemetry` config keys) to tune this.
+Every scope uses the same fixed observation window for the run. Failed,
+partial or timed-out requests are reported as `unknown`, so they cannot be
+mistaken for missing telemetry.
+
+Successful mapping results are cached for five minutes in `.cache/telemetry/`,
+isolated by Elasticsearch endpoint/cloud ID, API-key identity, index scope
+and requested fields. Credentials are never written to the cache. Document
+presence is always checked live. Use `--refresh-mappings` after changing
+mappings, aliases, index membership or access rights; use
+`--mapping-cache-ttl 0` to disable this cache. The TTL is also configurable as
+`telemetry.mapping_cache_ttl`. `--no-cache` continues to control rule parsing
+only. `--enabled-only` skips disabled-rule advice; `--no-enabled-only` restores
+it when `telemetry.enabled_only: true` is configured.
+
+The report shows separate times for rule loading, mapping checks and document
+searches, plus scope, request and cache-hit counts. In an interactive terminal,
+the colored report opens in a scrollable `less` viewer: arrows or PgUp/PgDn
+scroll, `/` searches, and `q` exits. Available counts are green, unavailable
+results red, and unknown results or disabled-rule advice yellow. `NO_COLOR`
+disables colors; redirected output is plain text.
+
+Every completed validation saves a plain-text report to
+`reports/telemetry/telemetry-<timestamp>-<unique-id>.txt` (gitignored), including
+failed and unknown results. The terminal prints its full path after viewing.
+Use `--report-dir PATH` to select another directory.
+
 Use `--lookback`, `--fallback-index-pattern`, `--timestamp-field` and
 `--timeout` to override the config for one run. Empty or malformed
 `required_fields` metadata is reported as `unknown`. The command exits non-zero
 when any rule is unavailable or unknown, so it can gate a push.
+
+With `ignore_ssl_errors: true`, telemetry prints one notice that TLS certificate
+verification is disabled. Repeated warnings from individual requests are suppressed.
 
 ## Migrating from `main.py`
 
