@@ -4,6 +4,9 @@
 pull  compares Kibana's custom rules with the local rules and adds new ones locally.
 push  shows what it takes to make Kibana match the local rules and profile, and
       asks before applying it. Use --force for unattended runs. Push never deletes rules.
+
+Both also sync the exception lists attached to rules with local files
+(sync_exceptions in the config).
 """
 
 from __future__ import annotations
@@ -12,6 +15,7 @@ import argparse
 import copy
 import io
 import sys
+import tomllib
 from collections.abc import Sequence
 from contextlib import redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
@@ -23,6 +27,7 @@ from detection_tooling import ToolError
 from detection_tooling.cli import add_common_arguments, load, resolve_cli_path, run, selected_profile
 from detection_tooling.config import Config
 from detection_tooling.diff import describe_change
+from detection_tooling import exceptions as exception_sync
 from detection_tooling.elastic import (
     export_custom_rules,
     fetch_rules,
@@ -36,7 +41,7 @@ from detection_tooling.review import (
     CYAN, DEFAULT_CHANGELOG_DIR, DIM, GREEN, RED, YELLOW,
     Tee, is_interactive, open_changelog, paint, show_changelog, supports_color,
 )
-from detection_tooling.rules import changed_fields, differences, load_rules, payloads, schema_error
+from detection_tooling.rules import LocalRule, changed_fields, differences, load_rules, payloads, schema_error
 
 LIST_LIMIT = 20
 SECTION_COLORS = {"Create": GREEN, "Update": YELLOW, "Enable": GREEN, "Disable": RED}
@@ -56,6 +61,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "or <rules-dir>/pulled with a single rule directory)",
     )
     pull_parser.add_argument("--yes", action="store_true", help="add every new rule without asking")
+    _add_exception_arguments(pull_parser, "pull")
 
     push_parser = commands.add_parser(
         "push", help="review and apply the changes that make Kibana match the local rules",
@@ -85,7 +91,26 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--diff", action="store_true",
         help="show every changed line and list item of the rules push updates",
     )
+    _add_exception_arguments(push_parser, "push")
     return parser.parse_args(argv)
+
+
+def _add_exception_arguments(parser: argparse.ArgumentParser, command: str) -> None:
+    parser.add_argument(
+        "--no-exceptions", dest="exceptions", action="store_false",
+        help=f"do not sync exception lists this run (overrides {command}_exceptions and sync_exceptions)",
+    )
+    parser.add_argument(
+        "--exceptions-directory", metavar="PATH",
+        help="directory of the exception list files (default: the config's exceptions_directory, "
+        "or exceptions/<Kibana host>/<space> next to the scripts)",
+    )
+
+
+def _exceptions_directory(config: Config, args: argparse.Namespace) -> Path:
+    if args.exceptions_directory:
+        return resolve_cli_path(args.exceptions_directory)
+    return config.exceptions_directory or exception_sync.default_directory(config)
 
 
 # ---------------------------------------------------------------------------
@@ -143,10 +168,11 @@ class PushPlan:
     not_pushed: list[Change] = field(default_factory=list)
     # In Kibana but not in the rule directories; push leaves them alone.
     unmanaged: list[Change] = field(default_factory=list)
+    exceptions: exception_sync.ExceptionPlan = field(default_factory=exception_sync.ExceptionPlan)
 
     @property
     def is_empty(self) -> bool:
-        return not (self.create or self.update or self.enable or self.disable)
+        return not (self.create or self.update or self.enable or self.disable) and self.exceptions.is_empty
 
 
 def _version(payload: dict[str, Any]) -> int | None:
@@ -180,12 +206,16 @@ def _update(
 
 def prepare_push_payloads(
     local: list[dict[str, Any]], remote: dict[str, dict[str, Any]], *, preserve_exceptions: bool = True,
+    file_attachments: dict[str, set[tuple[str, str]]] | None = None,
 ) -> list[dict[str, Any]]:
     """Keep existing exception attachments in the payloads used to plan and import.
 
     A missing exceptions_list in an imported rule removes its attachments.
     New rules use their local references; existing rules keep Kibana's exact
-    references unless preservation is explicitly disabled. Inputs are unchanged.
+    references unless preservation is explicitly disabled. Even then, the
+    attachments that local exception files declare (``file_attachments``, by
+    rule_id) are kept, so pushing rules never undoes pushing exceptions.
+    Inputs are unchanged.
     """
     prepared = []
     for payload in local:
@@ -193,6 +223,13 @@ def prepare_push_payloads(
         existing = remote.get(rule["rule_id"])
         if preserve_exceptions and existing is not None:
             rule["exceptions_list"] = copy.deepcopy(existing.get("exceptions_list") or [])
+        elif existing is not None and file_attachments and rule["rule_id"] in file_attachments:
+            own = list(rule.get("exceptions_list") or [])
+            for reference in existing.get("exceptions_list") or []:
+                key = (reference.get("list_id"), reference.get("namespace_type") or "single")
+                if key in file_attachments[rule["rule_id"]] and not exception_sync.references(own, key):
+                    own.append(copy.deepcopy(reference))
+            rule["exceptions_list"] = own
         prepared.append(rule)
     return prepared
 
@@ -341,6 +378,12 @@ def print_plan(
                      "rules the profile disables that are not in Kibana (--all creates them disabled)"))
     if plan.unmanaged:
         rows.append(("Untouched", len(plan.unmanaged), "Kibana rules that are not in the rule directories"))
+    exception_plan = plan.exceptions
+    if not exception_plan.is_empty or exception_plan.skipped:
+        rows.append((
+            "Exceptions", len(exception_plan.changes) + len(exception_plan.attach),
+            exception_sync.summary(exception_plan),
+        ))
 
     scope = "every local rule" if push_all else "the rules the profile enables (--all pushes every rule)"
     print(f"Pushing {scope}")
@@ -354,6 +397,12 @@ def print_plan(
     _print_updates(plan.update, verbose, full_diff, color)
     _print_section("Enable", plan.enable, verbose, lambda change: "", color)
     _print_section("Disable", plan.disable, verbose, lambda change: "", color)
+    if not exception_plan.is_empty or exception_plan.skipped:
+        print("\n" + paint(
+            f"Exceptions: push creates and updates exception lists from {exception_plan.directory}", CYAN, color,
+        ))
+        for line in exception_sync.describe_plan(exception_plan, verbose=verbose):
+            print(line)
     if verbose:
         _print_section("Not pushed", plan.not_pushed, verbose, lambda change: "", color)
         _print_section("Untouched", plan.unmanaged, verbose, lambda change: f"  ({state(change.enabled)})", color)
@@ -373,6 +422,8 @@ def render_changelog(
         policy = ("preserve existing Kibana attachments" if config.preserve_exceptions else
                   "use local definitions (existing attachments may be removed)")
         print(f"Exception attachments: {policy}")
+        directory = plan.exceptions.directory
+        print(f"Exception lists: {f'pushed from {directory}' if directory else 'not pushed'}")
         print("Rule directories:")
         for directory in config.rule_dirs:
             print(f"  {directory}")
@@ -406,9 +457,15 @@ def confirm_push(changelog: str) -> bool:
 def apply_plan(
     kibana: Any, plan: PushPlan, local: list[dict[str, Any]], *, preserve_exceptions: bool = True,
 ) -> bool:
-    """Import new and changed rules, then set enabled states. Returns success."""
+    """Change exception lists, import new and changed rules, attach exception
+    lists to rules, then set enabled states. Returns success."""
     by_id = {payload["rule_id"]: payload for payload in local}
     succeeded = True
+    exceptions_done: list[exception_sync.ExceptionChange] = []
+    if plan.exceptions.changes:
+        # Before the rule import, so imported rules can refer to new lists.
+        print("Applying exception list changes ...")
+        exceptions_done, succeeded = exception_sync.apply_exception_changes(kibana, plan.exceptions)
 
     to_import = [by_id[change.rule_id] for change in plan.create + plan.update]
     if to_import:
@@ -431,6 +488,8 @@ def apply_plan(
     # Read Kibana again: imports may not keep the enabled state, and new rules
     # only get their Kibana ids now.
     current = fetch_rules(kibana)
+    if plan.exceptions.attach:
+        succeeded = exception_sync.attach_exception_lists(kibana, plan.exceptions, current) and succeeded
     candidates = plan.create + plan.update + plan.enable + plan.disable
     for enabled in (True, False):
         # An updated rule can also be listed under enable or disable.
@@ -451,6 +510,8 @@ def apply_plan(
             succeeded = False
             for error in outcome.errors:
                 print(f"  {error}", file=sys.stderr)
+    if exceptions_done:
+        exception_sync.record_pushed(kibana, plan.exceptions, exceptions_done)
     return succeeded
 
 
@@ -470,8 +531,24 @@ def push(config: Config, args: argparse.Namespace) -> int:
     target = kibana_target(config)
     print(f"Reading the rules in {target} ...")
     remote = fetch_rules(kibana)
-    local = prepare_push_payloads(local, remote, preserve_exceptions=config.preserve_exceptions)
+    push_exceptions = config.push_exceptions and args.exceptions
+    exception_files: dict[tuple[str, str], exception_sync.LocalList] = {}
+    if push_exceptions:
+        exceptions_directory = _exceptions_directory(config, args)
+        exception_files = exception_sync.load_local_lists(exceptions_directory)
+    local = prepare_push_payloads(
+        local, remote, preserve_exceptions=config.preserve_exceptions,
+        file_attachments=exception_sync.attachment_map(exception_files),
+    )
     plan = plan_push(local, remote, push_all=args.push_all, base=base)
+    if push_exceptions:
+        if exception_files:
+            print(f"Reading the exception lists of {len(exception_files)} local file(s) in Kibana ...")
+        created = {change.rule_id for change in plan.create}
+        plan.exceptions = exception_sync.plan_exception_push(
+            kibana, exception_files, exceptions_directory, remote,
+            {payload["rule_id"]: payload for payload in local if payload["rule_id"] in created},
+        )
     print()
     interactive = is_interactive()
     paged = interactive and not args.force and not plan.is_empty
@@ -486,7 +563,10 @@ def push(config: Config, args: argparse.Namespace) -> int:
         print(changelog)
 
     if plan.is_empty:
-        print("Kibana already matches; nothing to push.")
+        if plan.exceptions.skipped:
+            print(f"Nothing to push; {len(plan.exceptions.skipped)} exception change(s) were skipped (see above).")
+        else:
+            print("Kibana already matches; nothing to push.")
         return 0
     if args.dry_run or (not interactive and not args.force):
         print("Dry run: nothing was changed. Use an interactive terminal or --force to apply these changes.")
@@ -517,10 +597,27 @@ def push(config: Config, args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------
 # pull
 # ---------------------------------------------------------------------------
-def convert_exported_rules(exported: list[dict[str, Any]]) -> tuple[list[Any], dict[str, str], list[str]]:
+def _local_stack_metadata(rule: LocalRule) -> dict[str, Any]:
+    """Read the validation floor lost by Kibana's API-format rule export."""
+    try:
+        with rule.path.open("rb") as stream:
+            metadata = tomllib.load(stream).get("metadata", {})
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"could not read local rule metadata for pull validation: {rule.path}: {exc}") from exc
+    if not isinstance(metadata, dict):
+        raise ToolError(f"{rule.path}: local rule metadata must be a table")
+    # Do not inherit query_schema_validation=False: the exported query may have
+    # changed, so it must go through validation before the existing fallback.
+    return {key: metadata[key] for key in ("min_stack_version", "min_stack_comments") if key in metadata}
+
+
+def convert_exported_rules(
+    exported: list[dict[str, Any]], *, local_rules: dict[str, LocalRule] | None = None,
+) -> tuple[list[Any], dict[str, str], list[str]]:
     """Turn exported Kibana rules into TOML rules.
 
-    Rules that fail query validation are converted with that validation
+    Matching local rules supply their minimum Stack metadata, which Kibana
+    exports omit. Rules that fail query validation are converted with that validation
     turned off. Returns the rules, a warning per such rule, and messages for
     rules that could not be converted at all.
     """
@@ -530,6 +627,7 @@ def convert_exported_rules(exported: list[dict[str, Any]]) -> tuple[list[Any], d
     converted: list[Any] = []
     warnings: dict[str, str] = {}
     skipped: list[str] = []
+    local_rules = local_rules or {}
     for raw in exported:
         resource = dict(raw)
         rule_id = str(resource.get("rule_id", "<missing rule_id>"))
@@ -541,19 +639,23 @@ def convert_exported_rules(exported: list[dict[str, Any]]) -> tuple[list[Any], d
         if isinstance(resource["author"], str):
             resource["author"] = [resource["author"]]
         resource.setdefault("related_integrations", [])
+        metadata = {
+            "creation_date": TIME_NOW,
+            "updated_date": TIME_NOW,
+            "maturity": "development",
+            "integration": [item["package"] for item in resource["related_integrations"]],
+        }
+        if rule_id in local_rules:
+            metadata.update(_local_stack_metadata(local_rules[rule_id]))
         try:
-            contents = TOMLRuleContents.from_rule_resource(rule=resource, maturity="development")
+            contents = TOMLRuleContents.from_dict(
+                {"metadata": metadata, "rule": resource, "transforms": None},
+                unknown=marshmallow.EXCLUDE,
+            )
         except Exception as exc:
-            metadata = {
-                "creation_date": TIME_NOW,
-                "updated_date": TIME_NOW,
-                "maturity": "development",
-                "integration": [item["package"] for item in resource["related_integrations"]],
-                "query_schema_validation": False,
-            }
             try:
                 contents = TOMLRuleContents.from_dict(
-                    {"metadata": metadata, "rule": resource, "transforms": None},
+                    {"metadata": {**metadata, "query_schema_validation": False}, "rule": resource, "transforms": None},
                     unknown=marshmallow.EXCLUDE,
                 )
             except Exception as fallback_exc:
@@ -626,7 +728,7 @@ def pull(config: Config, args: argparse.Namespace) -> int:
 
     kibana = kibana_client(config)
     print(f"Pulling custom rules from {kibana_target(config)} ...")
-    remote_rules, warnings, skipped = convert_exported_rules(export_custom_rules(kibana))
+    remote_rules, warnings, skipped = convert_exported_rules(export_custom_rules(kibana), local_rules=local_by_id)
     remote_by_id = {rule.id: rule for rule in remote_rules}
     if len(remote_by_id) != len(remote_rules):
         raise ToolError("Kibana returned duplicate rule_id values")
@@ -669,10 +771,14 @@ def pull(config: Config, args: argparse.Namespace) -> int:
         print(f"\nLocal only: {len(local_only)} rule(s) are not custom rules in Kibana")
 
     selected = _select_new_rules(new_rules, args.yes)
-    if not selected:
-        return 0
+    status = _save_new_rules(selected, warnings, args.directory, config) if selected else 0
+    if config.pull_exceptions and args.exceptions:
+        status = max(status, _pull_exceptions(kibana, config, args))
+    return status
 
-    output_dir = pull_directory(args.directory, config)
+
+def _save_new_rules(selected: list[Any], warnings: dict[str, str], directory: str | None, config: Config) -> int:
+    output_dir = pull_directory(directory, config)
     output_dir.mkdir(parents=True, exist_ok=True)
     saved = 0
     for rule in selected:
@@ -700,6 +806,15 @@ def pull(config: Config, args: argparse.Namespace) -> int:
 
     print(f"\n{saved} rule(s) added locally")
     return 0 if saved == len(selected) else 1
+
+
+def _pull_exceptions(kibana: Any, config: Config, args: argparse.Namespace) -> int:
+    """Bring the local exception files up to date with Kibana (any rule, custom or prebuilt)."""
+    directory = _exceptions_directory(config, args)
+    print(f"\nPulling exception lists attached to rules in {kibana_target(config)} ...")
+    result = exception_sync.pull_exception_lists(kibana, fetch_rules(kibana), directory)
+    print("\n".join(exception_sync.describe(result, directory)))
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:

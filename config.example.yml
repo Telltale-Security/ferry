@@ -14,7 +14,7 @@ rule_dirs:
 
 # Where `sync.py pull` writes new rules from Kibana. Required when more than
 # one rule directory is configured.
-pull_directory: ../detection-rules/rules/pulled
+pull_directory: ./rules/pulled
 
 # Profile used when --profile is not given.
 profile: profiles/example.yml
@@ -24,6 +24,16 @@ profile: profiles/example.yml
 # local references will detach existing exception lists from updated rules.
 # Exception list contents are never overwritten by this tooling.
 preserve_exceptions: true
+
+# Sync the exception lists attached to Kibana rules (custom and prebuilt) with
+# local YAML files: pull saves them, push sends local changes (default: true).
+sync_exceptions: true
+# Or set one direction only; these override sync_exceptions.
+# pull_exceptions: true
+# push_exceptions: false
+# Where the files live (default: exceptions/<Kibana host>/<space> next to the
+# scripts, so every environment gets its own directory).
+# exceptions_directory: ../detection-rules/exceptions/acme
 
 # Connection settings. Leave them out to use KIBANA_URL, KIBANA_SPACE and
 # ELASTICSEARCH_URL from .env instead.

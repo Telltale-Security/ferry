@@ -124,6 +124,83 @@ def export_custom_rules(kibana: Any) -> list[dict[str, Any]]:
     return [dict(result) for result in results]
 
 
+EXCEPTION_ITEMS_PAGE_SIZE = 1000
+
+
+def fetch_exception_list(kibana: Any, list_id: str, namespace_type: str) -> dict[str, Any] | None:
+    """Read one exception list and all of its items; None if the list does not exist.
+
+    Lists are read one at a time: Kibana's items search across several lists
+    returned no items for a mix of endpoint and rule lists.
+    """
+    params = {"list_id": list_id, "namespace_type": namespace_type}
+    try:
+        with kibana:
+            # error=False returns the error body, which tells a missing list
+            # apart from other failures (the client turns 404 into
+            # NotImplementedError otherwise).
+            container = kibana.get("/api/exception_lists", params=params, error=False) or {}
+            if "list_id" not in container:
+                if container.get("status_code") == 404 or container.get("statusCode") == 404:
+                    return None
+                raise ToolError(f"could not read exception list {list_id}: {container.get('message') or container}")
+            items: list[dict[str, Any]] = []
+            page = 1
+            while True:
+                response = kibana.get("/api/exception_lists/items/_find", params={
+                    **params, "page": page, "per_page": EXCEPTION_ITEMS_PAGE_SIZE,
+                    "sort_field": "created_at", "sort_order": "asc",
+                })
+                data = response.get("data") or []
+                items.extend(data)
+                if not data or len(items) >= int(response.get("total") or 0):
+                    break
+                page += 1
+    except ToolError:
+        raise
+    except Exception as exc:
+        raise ToolError(f"could not read exception list {list_id}: {exc}") from exc
+    return {"list": dict(container), "items": [dict(item) for item in items]}
+
+
+def _send(kibana: Any, method: str, uri: str, body: dict[str, Any]) -> dict[str, Any]:
+    """Send one write request; raise ToolError with Kibana's message on failure."""
+    try:
+        with kibana:
+            response = kibana.request(method, uri, data=body, error=False, raw=True)
+    except Exception as exc:
+        raise ToolError(str(exc)) from exc
+    try:
+        data = response.json() if response.content else {}
+    except ValueError:
+        data = {}
+    if response.status_code != 200:
+        message = data.get("message") if isinstance(data, dict) else None
+        raise ToolError(f"{response.status_code} {message or response.text.strip() or 'request failed'}")
+    return data
+
+
+def create_exception_list(kibana: Any, body: dict[str, Any]) -> dict[str, Any]:
+    return _send(kibana, "POST", "/api/exception_lists", body)
+
+
+def update_exception_list(kibana: Any, body: dict[str, Any]) -> dict[str, Any]:
+    return _send(kibana, "PUT", "/api/exception_lists", body)
+
+
+def create_exception_item(kibana: Any, body: dict[str, Any]) -> dict[str, Any]:
+    return _send(kibana, "POST", "/api/exception_lists/items", body)
+
+
+def update_exception_item(kibana: Any, body: dict[str, Any]) -> dict[str, Any]:
+    return _send(kibana, "PUT", "/api/exception_lists/items", body)
+
+
+def set_rule_exceptions(kibana: Any, rule_id: str, references: list[dict[str, Any]]) -> dict[str, Any]:
+    """Replace a rule's exception list references (also allowed for prebuilt rules)."""
+    return _send(kibana, "PATCH", "/api/detection_engine/rules", {"rule_id": rule_id, "exceptions_list": references})
+
+
 # ---------------------------------------------------------------------------
 # Changing rules
 # ---------------------------------------------------------------------------

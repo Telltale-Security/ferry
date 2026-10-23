@@ -285,7 +285,7 @@ class PullTests(CommandTestCase):
             patch.object(sync, "kibana_client", return_value=object()),
             patch.object(sync, "export_custom_rules", return_value=[exported]),
         ):
-            code, text = self.run_main(sync, "pull", "--rules-dir", str(self.rules_dir), "--yes")
+            code, text = self.run_main(sync, "pull", "--rules-dir", str(self.rules_dir), "--yes", "--no-exceptions")
 
         self.assertEqual(code, 0)
         self.assertIn("Comparison: 1 new, 0 changed, 0 unchanged, 0 local-only", text)
@@ -300,7 +300,7 @@ class PullTests(CommandTestCase):
             patch.object(sync, "kibana_client", return_value=object()),
             patch.object(sync, "export_custom_rules", return_value=[exported]),
         ):
-            code, text = self.run_main(sync, "pull", "--rules-dir", str(self.rules_dir), "--yes")
+            code, text = self.run_main(sync, "pull", "--rules-dir", str(self.rules_dir), "--yes", "--no-exceptions")
         self.assertEqual(code, 0)
         self.assertIn("0 new, 0 changed, 1 unchanged", text)
 

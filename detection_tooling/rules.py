@@ -387,6 +387,16 @@ def comparable(payload: dict[str, Any]) -> dict[str, Any]:
         ]
     if isinstance(result.get("machine_learning_job_id"), str):
         result["machine_learning_job_id"] = [result["machine_learning_job_id"]]
+    # An exception reference's id is the list's Kibana object id, which differs
+    # between Kibana instances; list_id and namespace identify the list.
+    if isinstance(result.get("exceptions_list"), list):
+        references = [
+            {key: reference.get(key) for key in ("list_id", "namespace_type", "type")}
+            for reference in result["exceptions_list"] if isinstance(reference, dict)
+        ]
+        result["exceptions_list"] = sorted(
+            references, key=lambda reference: (str(reference["list_id"]), str(reference["namespace_type"])),
+        )
     return {key: value for key, value in result.items() if value is not None}
 
 

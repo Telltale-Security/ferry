@@ -109,6 +109,14 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(load_config(str(self.write("preserve_exceptions: true\n"))).preserve_exceptions)
         self.assertFalse(load_config(str(self.write("preserve_exceptions: false\n"))).preserve_exceptions)
 
+    def test_exception_pulling_is_on_by_default_with_a_configurable_directory(self) -> None:
+        config = load_config()
+        self.assertTrue(config.pull_exceptions)
+        self.assertIsNone(config.exceptions_directory)
+        config = load_config(str(self.write("pull_exceptions: false\nexceptions_directory: ../exceptions/acme\n")))
+        self.assertFalse(config.pull_exceptions)
+        self.assertEqual(config.exceptions_directory, self.root / "exceptions" / "acme")
+
     def test_rejects_invalid_configs(self) -> None:
         cases = [
             ("rules: {}\n", "unknown config key"),
@@ -122,6 +130,9 @@ class ConfigTests(unittest.TestCase):
             ("preserve_exceptions: null\n", "preserve_exceptions must be true or false"),
             ("preserve_exceptions: 0\n", "preserve_exceptions must be true or false"),
             ("preserve_exceptions: []\n", "preserve_exceptions must be true or false"),
+            ('pull_exceptions: "no"\n', "pull_exceptions must be true or false"),
+            ("pull_exceptions: null\n", "pull_exceptions must be true or false"),
+            ("exceptions_directory: []\n", "exceptions_directory must be a non-empty string"),
             ("telemetry:\n  fallback_index_patterns: logs-*\n", "fallback_index_patterns must be a list"),
             ("telemetry:\n  workers: 0\n", "workers must be an integer >= 1"),
             ("telemetry:\n  workers: true\n", "workers must be an integer >= 1"),

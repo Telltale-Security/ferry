@@ -30,7 +30,8 @@ SECTIONS = {
 }
 TOP_LEVEL_KEYS = (
     "rule_dirs", "pull_directory", "profile", "cloud_id", "api_key_env", "ignore_ssl_errors",
-    "preserve_exceptions", *SECTIONS,
+    "preserve_exceptions", "sync_exceptions", "pull_exceptions", "push_exceptions", "exceptions_directory",
+    *SECTIONS,
 )
 
 
@@ -58,6 +59,11 @@ class Config:
     api_key_env: str = "ELASTIC_API_KEY"
     ignore_ssl_errors: bool = False
     preserve_exceptions: bool = True
+    # sync_exceptions sets both directions; pull_/push_exceptions override it.
+    sync_exceptions: bool = True
+    pull_exceptions: bool = True
+    push_exceptions: bool = True
+    exceptions_directory: Path | None = None  # None: exceptions/<Kibana host>/<space>
     telemetry: Telemetry = field(default_factory=Telemetry)
 
     @property
@@ -181,6 +187,17 @@ def load_config(
     if not isinstance(preserve_exceptions, bool):
         raise ToolError(f"{where}preserve_exceptions must be true or false")
 
+    def boolean(key: str, default: bool) -> bool:
+        value = data.get(key, default)
+        if not isinstance(value, bool):
+            raise ToolError(f"{where}{key} must be true or false")
+        return value
+
+    sync_exceptions = boolean("sync_exceptions", True)
+    pull_exceptions = boolean("pull_exceptions", sync_exceptions)
+    push_exceptions = boolean("push_exceptions", sync_exceptions)
+    exceptions_directory = _string(data, "exceptions_directory", where)
+
     enabled_only = telemetry.get("enabled_only", False)
     if not isinstance(enabled_only, bool):
         raise ToolError(f"{where}telemetry.enabled_only must be true or false")
@@ -200,6 +217,10 @@ def load_config(
         api_key_env=_string(data, "api_key_env", where) or "ELASTIC_API_KEY",
         ignore_ssl_errors=ignore_ssl,
         preserve_exceptions=preserve_exceptions,
+        sync_exceptions=sync_exceptions,
+        pull_exceptions=pull_exceptions,
+        push_exceptions=push_exceptions,
+        exceptions_directory=_resolve(exceptions_directory, base) if exceptions_directory else None,
         telemetry=Telemetry(
             fallback_index_patterns=tuple(value.strip() for value in patterns),
             lookback=_string(telemetry, "lookback", f"{where}telemetry.") or "24h",
