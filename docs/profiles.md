@@ -1,0 +1,169 @@
+# Profiles
+
+A profile says which rules to enable and how to tune them in one environment.
+It's applied in memory to each rule's API form after loading and before
+pushing, so rule files never change, and updates to Elastic's rules keep your
+tuning.
+
+- [Example](#example)
+- [How a profile is applied](#how-a-profile-is-applied)
+- [Selecting rules](#selecting-rules)
+- [Overriding fields](#overriding-fields)
+- [Using a profile](#using-a-profile)
+- [Building a profile from Kibana](#building-a-profile-from-kibana)
+
+See [`profiles/example.yml`](../profiles/example.yml) for an annotated
+template.
+
+## Example
+
+```yaml
+schema_version: 1
+name: Acme production
+defaults:
+  enabled: false                  # every rule starts disabled
+match:                            # evaluated in order; later entries win
+  - where:
+      tags_contain_any: ["OS: Linux", "OS: Windows"]
+    set:
+      enabled: true
+  - where:
+      tags_contain_all: ["OS: Windows", "Tactic: Discovery"]
+    set:
+      enabled: false
+  - where:
+      type: threshold
+      risk_score_above: 70
+    set:
+      severity: medium
+      tags_append: ["Customer: Acme"]
+rules:                            # per-rule overrides, applied last
+  d9af2479-ad13-4471-a312-f586517f1243:  # Rule name
+    enabled: true
+    severity: low
+```
+
+## How a profile is applied
+
+Three sections apply in this order:
+
+1. **`defaults`:** overrides applied to every rule.
+2. **`match`:** overrides for rules that match conditions, in order. Later entries win.
+3. **`rules`:** overrides per `rule_id`, applied last. These always win.
+
+## Selecting rules
+
+Each `match` entry needs a non-empty `where` and a `set`. An entry matches
+when all of its conditions hold:
+
+| Condition | Value | Matches when |
+|---|---|---|
+| `tags_contain_any` | `["OS: Linux"]` | At least one tag is present |
+| `tags_contain_all` | `["OS: Linux", "Domain: Endpoint"]` | Every tag is present (`[]` matches every rule) |
+| `tags_not_contain` | `["OS: macOS"]` | None of the tags are present |
+| `type` | `"eql"` or `["eql", "query"]` | Rule type matches |
+| `severity` | `"high"` or `["high", "critical"]` | Severity matches |
+| `risk_score_above` | `70` | Risk score is greater than the value |
+| `risk_score_below` | `30` | Risk score is less than the value |
+
+## Overriding fields
+
+`set`, `defaults` and per-rule overrides may set any top-level field of the
+Kibana detection rules API, for example:
+
+| Field | Value |
+|---|---|
+| `enabled` | `true` or `false` |
+| `severity` | `low`, `medium`, `high` or `critical` |
+| `risk_score` | `0` to `100` |
+| `tags` | A list that replaces the rule's tags |
+| `tags_append` | A list added to the rule's tags |
+
+Profiles are validated strictly. Unknown keys or conditions, empty `where`
+clauses and wrongly typed values are errors rather than being skipped, so a
+typo can't silently change what gets pushed. Other applications can read and write the same files.
+
+## Using a profile
+
+The config's `profile` setting selects the profile, and `--profile PATH`
+overrides it for one run. It's used by:
+
+| Command | Uses the profile to |
+|---|---|
+| `sync.py push` | Decide which rules are pushed and enabled, and apply the overrides |
+| `validate.py rules` | Report how many rules the profile modifies or disables, and per-rule overrides that match no local rule |
+| `validate.py telemetry` | Check the rules the profile enables, and point out disabled rules whose data is available |
+
+Without a profile, every rule counts as enabled unless its own definition
+disables it.
+
+Your profiles live in `profiles/`. Everything there except `example.yml` is
+gitignored.
+
+## Building a profile from Kibana
+
+`build_profile.py` reads the enabled and disabled state of every detection
+rule in the Kibana space (custom and installed prebuilt rules) and writes a
+profile that reproduces it. Use it to adopt an existing Kibana setup, or to
+refresh a profile after people changed rules in Kibana.
+
+```text
+$ python build_profile.py --output profiles/acme.yml
+Loading detection rule states from https://acme-kibana:5601 (space: default) ...
+Enablement policy: 2 category match(es), 4 individual override(s)
+  default  disabled
+  enable   OS: Linux or OS: Windows
+  disable  OS: Windows and Tactic: Discovery
+Captured 1384 Kibana rule(s): 912 enabled, 472 disabled
+Matched 1384 rule(s) to local rules
+Profile written to profiles/acme.yml
+```
+
+### How rules are grouped
+
+Instead of one override per rule, the state is summarized as an ordered
+policy, using the rules' tags as categories:
+
+1. **Default (optional):** a `defaults` state that applies to every rule.
+2. **Category entries:** broad categories first, then narrower refinements. A category is a single tag, or two tags from different families such as `OS: Windows` with `Tactic: Discovery`.
+3. **Individual overrides:** for rules no category explains cheaply. Each one is commented with the rule's name.
+
+The builder prefers uniform categories over broad, mixed ones, and tag
+families in this order: `OS`, `Platform`, `Domain`, `Data Source`, `Use Case`,
+`Rule Type`, `Tactic`, `Profile`, `Service`, `Promotion`, then custom tags.
+Descriptive families (`Threat`, `Noise`, `Performance`, `Vuln`, `Mitre Atlas`)
+only form categories for larger groups. `Resources` tags and internal `__` tags
+are never used.
+
+Before writing, the builder applies the result and checks that the effective
+state of every captured rule, and every local rule, is unchanged. Grouped
+profiles also govern future rules: a new rule follows the categories its tags
+match, and the default otherwise.
+
+When rule directories are configured, the local rules' tags are used for
+grouping, and local rules missing from Kibana keep their current behavior.
+
+### Options
+
+| Option | Effect |
+|---|---|
+| `--output PATH` | Profile file to write (required) |
+| `--base PATH` | Start from an existing profile. Its matches, defaults and tuning are kept; captured states replace its per-rule `enabled` values. |
+| `--name NAME` | Profile name (default: the base profile's name, or the output file name) |
+| `--no-group` | Write one explicit enabled/disabled override per captured rule |
+| `--disable-missing` | Disable local rules that are absent from Kibana. Requires rule directories. |
+| `--overwrite` | Replace an existing output file, including refreshing a profile in place with `--base` |
+
+It also accepts `--config`, `--rules-dir` and `--no-cache`; see
+[Common options](commands.md#common-options).
+
+To refresh an existing profile in place:
+
+```bash
+python build_profile.py --base profiles/acme.yml --output profiles/acme.yml --overwrite
+```
+
+The command only reads Kibana. It captures enablement only: query edits,
+exceptions and actions made in Kibana aren't imported. Use
+[`sync.py pull`](commands.md#syncpy-pull) for custom rule content and
+exceptions.
