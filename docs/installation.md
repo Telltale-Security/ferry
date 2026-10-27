@@ -33,12 +33,11 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-In an existing clone, fetch the submodule with
-`git submodule update --init --recursive`. The submodule URL uses SSH. Without
-a GitHub SSH key, fetch it over HTTPS instead:
+In an existing clone, synchronize the submodule URL and fetch the pinned revision:
 
 ```bash
-git -c url."https://github.com/".insteadOf=git@github.com: submodule update --init --recursive
+git submodule sync --recursive
+git submodule update --init --recursive
 ```
 
 The requirements install the KQL and Kibana libraries from the pinned
