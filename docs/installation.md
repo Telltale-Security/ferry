@@ -46,8 +46,9 @@ checkout. If an older standalone `detection-rules` distribution is installed
 in the environment, remove it first (`python -m pip uninstall detection-rules`)
 so its pinned EQL version doesn't conflict with the submodule's KQL parser.
 
-After installing, set up the config as described in
-[Configuration](../README.md#configuration).
+After installing, copy `config.example.yml` to `config.yml` and `.env.example`
+to `.env`. Set your rule directories, connection settings and API key as
+described in [Configuration](../README.md#configuration).
 
 ## Repository structure
 

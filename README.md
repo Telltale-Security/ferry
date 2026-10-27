@@ -66,12 +66,18 @@ Paths in the file are relative to the config file.
 
 ### Set outside the config file
 
-The API key never goes in the config file. Set it as an environment variable,
-or in `.env` next to the scripts (gitignored, loaded automatically):
+The API key never goes in the config file. Copy the environment template and
+set `ELASTIC_API_KEY` to your base64-encoded API key:
 
-```env
-ELASTIC_API_KEY=your_base64_encoded_api_key
+```bash
+cp .env.example .env
 ```
+
+Edit `.env` next to the scripts; it is gitignored and loaded automatically.
+The [template](.env.example) also shows optional connection fallbacks. You can
+set variables in your shell instead; existing shell variables take precedence
+over `.env`. For multiple environments, use `api_key_env` in each config and
+add a matching variable to `.env`.
 
 | Variable | Purpose |
 |---|---|
@@ -102,8 +108,8 @@ troubleshooting.
    ```
 
 2. **Configure** it as described [above](#configuration): copy
-   `config.example.yml` to `config.yml`, set `rule_dirs`, `kibana.url` and
-   (for telemetry checks) `elasticsearch.url`, and put the API key in `.env`.
+   `config.example.yml` to `config.yml` and `.env.example` to `.env`, then
+   set your rule directories, connection settings and API key.
 
 3. **Try it.** These commands don't change anything in Kibana:
 
