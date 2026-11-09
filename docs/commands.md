@@ -3,6 +3,7 @@
 - [Common options](#common-options)
 - [`sync.py pull`](#syncpy-pull)
 - [`sync.py push`](#syncpy-push)
+- [`sync.py update` and `sync.py publish`](upstream-updates.md)
 - [`validate.py rules`](#validatepy-rules)
 - [`validate.py telemetry`](#validatepy-telemetry)
 - [Rule cache](#rule-cache)
@@ -12,7 +13,11 @@
 
 ## Common options
 
-Every script accepts these options for one run:
+All commands accept `--config` and use the same config file. The profile,
+rule-directory and cache options below apply to Kibana synchronization and
+validation. Upstream `sync.py update` and `sync.py publish` have their own
+[command options](upstream-updates.md#preview-and-recovery) and use the
+`upstream:` section of that config.
 
 | Option | Effect |
 |---|---|

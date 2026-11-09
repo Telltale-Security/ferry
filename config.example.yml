@@ -70,3 +70,27 @@ telemetry:
   mapping_cache_ttl: 300
   # Skip disabled-rule readiness advice to reduce the number of index scopes.
   enabled_only: false
+
+# Used by `sync.py update` and `sync.py publish`; no Kibana API key is needed.
+upstream:
+  suricata:
+    # Set false to skip ET Open downloads and leave destination Suricata files alone.
+    enabled: true
+    # Choose the feed matching your sensors.
+    url: https://rules.emergingthreats.net/open/suricata/emerging.rules.tar.gz
+    # Created only on update; keep this under the gitignored rules/ directory.
+    directory: rules/suricata/et-open
+  elastic:
+    submodule: external/elastic/detection-rules
+  publish:
+    # Placeholder: set the clone URL of your separate deployment rules repository.
+    repository: null
+    base_branch: main
+    # Optional fixed branch name. When unset, defaults to update-YYYY-MM-DD
+    # using today's local date. The --branch option overrides this setting.
+    branch: null
+    # Entirely managed directories in the destination repository. Keep custom
+    # rules outside these paths: updates replace their contents and remove old files.
+    suricata_directory: suricata/et-open
+    # Receives rules/, rules_building_block/, LICENSE.txt and NOTICE.txt from Elastic.
+    elastic_directory: elastic

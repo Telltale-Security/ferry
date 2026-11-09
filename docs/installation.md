@@ -55,9 +55,9 @@ described in [Configuration](../README.md#configuration).
 ```text
 detection-tooling/
 ├── build_profile.py          # capture Kibana's rule states as a profile
-├── sync.py                   # sync.py pull | sync.py push
+├── sync.py                   # pull | push | update | publish
 ├── validate.py               # validate.py rules | validate.py telemetry
-├── config.example.yml        # environment config template
+├── config.example.yml        # environment and upstream settings template
 ├── requirements.txt
 ├── docs/                     # this documentation
 ├── profiles/
@@ -72,6 +72,7 @@ detection-tooling/
 │   ├── review.py             # changelog viewer and per-run logs
 │   ├── exceptions.py         # exception list sync
 │   ├── elastic.py            # Kibana and Elasticsearch access
+│   ├── upstream.py           # upstream downloads and Git publication
 │   ├── telemetry.py          # required-field checks
 │   ├── telemetry_cache.py    # short-lived mapping cache
 │   └── telemetry_report.py   # telemetry report viewer and saved reports
@@ -80,15 +81,18 @@ detection-tooling/
     └── detection-rules/      # official Elastic library submodule
 ```
 
-Rule content lives in separate repositories, not here. The scripts create
-these files and directories as you use them. All are gitignored:
+Published rule content lives in separate repositories. The upstream updater
+downloads ET Open locally only when you run `sync.py update` with Suricata
+enabled. The scripts create these local files and directories as you use them.
+All are gitignored:
 
 | Path | Contents |
 |---|---|
-| `config.yml`, `environments/` | Environment configs |
+| `config.yml`, `environments/` | Environment and upstream updater settings |
+| `rules/` | Downloaded Suricata rules |
 | `profiles/*` (except `example.yml`) | Your profiles |
 | `.env` | API keys and connection fallbacks |
-| `.cache/` | Parsed rules and telemetry mappings; always safe to delete |
+| `.cache/` | Parsed rules, telemetry mappings and publication checkouts; preserve any retained unpublished commits |
 | `changelogs/` | One log per applied push |
 | `reports/telemetry/` | One report per telemetry run |
 | `exceptions/` | Exception lists pulled from Kibana, per host and space |
@@ -96,6 +100,12 @@ these files and directories as you use them. All are gitignored:
 ## Updating the Elastic dependency
 
 The submodule provides both Elastic's prebuilt rules and its Python library.
+[`sync.py update`](upstream-updates.md) refreshes this submodule together
+with ET Open when `upstream.suricata.enabled` is true. It leaves the advanced
+gitlink uncommitted in this tooling checkout and can publish the rule content
+to a separate rules repository.
+
+To update and pin just the tooling dependency manually, follow the steps below.
 Run these commands from the `detection-tooling` root. Update the submodule to
 the latest upstream revision:
 

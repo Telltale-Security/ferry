@@ -1,6 +1,7 @@
 # detection-tooling
 
-Manage Elastic detection rules as code. Keep rules, tuning and exceptions in
+Manage Elastic detection rules as code and prepare upstream Suricata and
+Elastic updates for review. Keep rules, tuning and exceptions in
 Git, decide per environment which rules run, review every change before it
 reaches Kibana, and check that each rule has the data it needs.
 
@@ -18,6 +19,7 @@ library, included as a pinned git submodule.
 - [Profiles](docs/profiles.md): choosing and tuning rules per environment
 - [Commands](docs/commands.md): every command and option in detail
 - [Exceptions](docs/exceptions.md): keeping rule exception lists in Git
+- [Upstream updates](docs/upstream-updates.md): pulling ET Open and Elastic rules and publishing a review branch
 
 ## Tools
 
@@ -26,6 +28,8 @@ library, included as a pinned git submodule.
 | `build_profile.py` | Reads which rules are enabled in Kibana and writes a profile that reproduces it, summarized by tag categories | [Profiles](docs/profiles.md#building-a-profile-from-kibana) |
 | `sync.py push` | Shows every change needed to make Kibana match the local rules with the profile applied, then applies it after you confirm. Never deletes rules. | [Commands](docs/commands.md#syncpy-push) |
 | `sync.py pull` | Saves new custom rules from Kibana as local TOML files and reports rules changed there. Never overwrites local files. | [Commands](docs/commands.md#syncpy-pull) |
+| `sync.py update` | Refreshes the Elastic submodule and downloads ET Open when enabled. Add `--publish` to commit and push a new branch in a separate rules repository. | [Upstream updates](docs/upstream-updates.md) |
+| `sync.py publish` | Commits and pushes the locally downloaded upstream rules to a review branch. | [Upstream updates](docs/upstream-updates.md#publish-a-review-branch) |
 | `validate.py rules` | Runs Elastic's schema and query validators on every rule and lists every file that fails | [Commands](docs/commands.md#validatepy-rules) |
 | `validate.py telemetry` | Checks that each enabled rule's required fields are mapped and present in recent data | [Commands](docs/commands.md#validatepy-telemetry) |
 
@@ -60,6 +64,7 @@ The config file holds:
 | `ignore_ssl_errors` | Skip TLS certificate verification |
 | `preserve_exceptions`, `sync_exceptions`, `exceptions_directory` | Exception handling; see [Exceptions](docs/exceptions.md#settings) |
 | `telemetry` | Defaults for `validate.py telemetry` |
+| `upstream` | ET Open enable/disable setting, source paths, publication repository and branch; see [Upstream updates](docs/upstream-updates.md) |
 
 Paths in the file are relative to the config file.
 [`config.example.yml`](config.example.yml) explains every setting.
@@ -144,3 +149,27 @@ example in CI:
 ```bash
 python validate.py rules && python validate.py telemetry && python sync.py push --force
 ```
+
+### Refresh upstream rules for your deployment repository
+
+Upstream updates use the `upstream:` section in the same `config.yml` and need
+no Kibana API key:
+
+```bash
+python sync.py update                         # refresh Elastic and enabled ET Open
+```
+
+Set `upstream.publish.repository` and the destination paths in `config.yml`, then run:
+
+```bash
+python sync.py update --publish               # refresh, commit on a new branch, push
+python sync.py publish --dry-run              # compare the local snapshot with the destination
+```
+
+Downloaded Suricata rules live under `rules/`, which is gitignored. Publishing
+copies ET Open categories and Elastic rule files to the configured repository;
+your existing pipelines can deploy them after review and merge. Set
+`upstream.suricata.enabled: false` to update only Elastic and leave Suricata
+files in the destination alone. The branch name uses `upstream.publish.branch`
+when set, otherwise `update-YYYY-MM-DD` for today's local date. See
+[Upstream updates](docs/upstream-updates.md) for the layout and recovery options.

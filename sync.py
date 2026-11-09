@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync rules between the local rule directories and Kibana.
+"""Sync detection rules with Kibana and update upstream rule sources in Git.
 
 pull  compares Kibana's custom rules with the local rules and adds new ones locally.
 push  shows what it takes to make Kibana match the local rules and profile, and
@@ -7,6 +7,10 @@ push  shows what it takes to make Kibana match the local rules and profile, and
 
 Both also sync the exception lists attached to rules with local files
 (sync_exceptions in the config).
+
+update   refreshes ET Open (when enabled) and the Elastic submodule; --publish
+         commits and pushes the rule content to a separate repository's new branch.
+publish  publishes the already-downloaded upstream rules for review.
 """
 
 from __future__ import annotations
@@ -25,9 +29,10 @@ from typing import Any
 
 from detection_tooling import ToolError
 from detection_tooling.cli import add_common_arguments, load, resolve_cli_path, run, selected_profile
-from detection_tooling.config import Config
+from detection_tooling.config import Config, load_config
 from detection_tooling.diff import describe_change
 from detection_tooling import exceptions as exception_sync
+from detection_tooling import upstream
 from detection_tooling.elastic import (
     export_custom_rules,
     fetch_rules,
@@ -92,7 +97,20 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="show every changed line and list item of the rules push updates",
     )
     _add_exception_arguments(push_parser, "push")
-    return parser.parse_args(argv)
+    for name, description in (("update", "refresh ET Open and the Elastic submodule"),
+                              ("publish", "commit and push upstream rules to a review branch")):
+        command = commands.add_parser(name, help=description)
+        command.add_argument("--config", help="environment config file (default: config.yml next to the scripts)")
+        if name == "update":
+            command.add_argument("--publish", action="store_true", help="also commit and push a review branch")
+        command.add_argument("--branch", help="new branch name (default: upstream.publish.branch or update-YYYY-MM-DD)")
+        mode = command.add_mutually_exclusive_group()
+        mode.add_argument("--no-push", action="store_true", help="commit and retain a local checkout without pushing")
+        mode.add_argument("--dry-run", action="store_true", help="compare with the destination without committing or pushing")
+    args = parser.parse_args(argv)
+    if args.command == "update" and not args.publish and (args.branch or args.no_push or args.dry_run):
+        parser.error("--branch, --no-push and --dry-run on update require --publish")
+    return args
 
 
 def _add_exception_arguments(parser: argparse.ArgumentParser, command: str) -> None:
@@ -819,6 +837,19 @@ def _pull_exceptions(kibana: Any, config: Config, args: argparse.Namespace) -> i
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.command in ("update", "publish"):
+        config = load_config(args.config, validate_rule_dirs=False)
+        publishing = args.command == "publish" or args.publish
+        try:
+            if publishing:
+                upstream.check_publish_repository(config.upstream)
+            if args.command == "update":
+                upstream.pull(config.upstream)
+            if publishing:
+                upstream.publish(config.upstream, branch=args.branch, no_push=args.no_push, dry_run=args.dry_run)
+        except OSError as exc:
+            raise ToolError(str(exc)) from None
+        return 0
     config = load(args)
     if args.command == "pull":
         return pull(config, args)

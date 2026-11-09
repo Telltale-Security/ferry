@@ -93,6 +93,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.telemetry.lookback, "7d")
         self.assertEqual(config.telemetry.fallback_index_patterns, ("logs-*",))
 
+    def test_upstream_commands_can_load_config_before_kibana_rule_directories_exist(self):
+        path = self.write("rule_dirs: [../missing]\nupstream:\n  suricata:\n    enabled: false\n")
+        config = load_config(str(path), validate_rule_dirs=False)
+        self.assertFalse(config.upstream.suricata_enabled)
+        self.assertEqual(config.rule_dirs, (self.root / "missing",))
+        with self.assertRaisesRegex(ToolError, "rule directories do not exist"):
+            load_config(str(path))
+
     def test_telemetry_performance_defaults_and_configuration(self):
         defaults = load_config().telemetry
         self.assertEqual((defaults.workers, defaults.msearch_batch_size, defaults.mapping_cache_ttl), (4, 20, 300))
