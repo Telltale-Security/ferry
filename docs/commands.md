@@ -6,6 +6,7 @@
 - [`sync.py update` and `sync.py publish`](upstream-updates.md)
 - [`validate.py rules`](#validatepy-rules)
 - [`validate.py telemetry`](#validatepy-telemetry)
+- [`prep.py`](air-gapped.md)
 - [Rule cache](#rule-cache)
 
 `build_profile.py` is described in

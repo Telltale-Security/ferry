@@ -57,6 +57,7 @@ detection-tooling/
 ├── build_profile.py          # capture Kibana's rule states as a profile
 ├── sync.py                   # pull | push | update | publish
 ├── validate.py               # validate.py rules | validate.py telemetry
+├── prep.py                   # bundle for air-gapped machines
 ├── config.example.yml        # environment and upstream settings template
 ├── requirements.txt
 ├── docs/                     # this documentation
@@ -96,6 +97,8 @@ All are gitignored:
 | `changelogs/` | One log per applied push |
 | `reports/telemetry/` | One report per telemetry run |
 | `exceptions/` | Exception lists pulled from Kibana, per host and space |
+| `vendor/` | Python packages bundled by `prep.py`; see [Air-gapped machines](air-gapped.md) |
+| `dist/` | Archives written by `prep.py` |
 
 ## Updating the Elastic dependency
 

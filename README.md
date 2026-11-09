@@ -20,6 +20,7 @@ library, included as a pinned git submodule.
 - [Commands](docs/commands.md): every command and option in detail
 - [Exceptions](docs/exceptions.md): keeping rule exception lists in Git
 - [Upstream updates](docs/upstream-updates.md): pulling ET Open and Elastic rules and publishing a review branch
+- [Air-gapped machines](docs/air-gapped.md): bundling the tooling and its dependencies for a machine without internet access
 
 ## Tools
 
@@ -32,6 +33,7 @@ library, included as a pinned git submodule.
 | `sync.py publish` | Commits and pushes the locally downloaded upstream rules to a review branch. | [Upstream updates](docs/upstream-updates.md#publish-a-review-branch) |
 | `validate.py rules` | Runs Elastic's schema and query validators on every rule and lists every file that fails | [Commands](docs/commands.md#validatepy-rules) |
 | `validate.py telemetry` | Checks that each enabled rule's required fields are mapped and present in recent data | [Commands](docs/commands.md#validatepy-telemetry) |
+| `prep.py` | Runs `sync.py update`, then packs the project and every Python package it needs into a `.tar.gz` for a machine without internet access | [Air-gapped machines](docs/air-gapped.md) |
 
 Two things tie the tools together:
 
