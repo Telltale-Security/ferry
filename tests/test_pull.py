@@ -9,7 +9,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import sync
-from detection_tooling import ELASTIC_RULES_ROOT, ToolError, config as config_module, rules as rules_module
+from detection_tooling import ToolError, config as config_module, rules as rules_module
+from tests import ELASTIC_CHECKOUT
 from detection_tooling.rules import LocalRule, parse_rule_files
 
 
@@ -17,8 +18,8 @@ class PullStackMetadataTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.sources = [
-            ELASTIC_RULES_ROOT / "rules/windows/execution_lure_themed_internet_delivered_rmm_executable.toml",
-            ELASTIC_RULES_ROOT / "rules/windows/command_and_control_rmm_software_execution_from_commonly_abused_web_service.toml",
+            ELASTIC_CHECKOUT / "rules/windows/execution_lure_themed_internet_delivered_rmm_executable.toml",
+            ELASTIC_CHECKOUT / "rules/windows/command_and_control_rmm_software_execution_from_commonly_abused_web_service.toml",
         ]
         cls.parsed = parse_rule_files([str(path) for path in cls.sources])
         for path, kind, value in cls.parsed:

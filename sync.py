@@ -2,14 +2,24 @@
 """Sync detection rules with Kibana and update upstream rule sources in Git.
 
 pull  compares Kibana's custom rules with the local rules and adds new ones locally.
-push  shows what it takes to make Kibana match the local rules and profile, and
-      asks before applying it. Use --force for unattended runs. Push never deletes rules.
+push  sends rules to their destinations. There is no default: name a target.
+        push elastic    shows what it takes to make Kibana match the local rules and
+                        profile, and asks before applying it (--force for unattended
+                        runs). Never deletes rules.
+        push suricata   publishes the downloaded ET Open rules to a review branch in
+                        your rules repository.
+        push all        both.
 
-Both also sync the exception lists attached to rules with local files
-(sync_exceptions in the config).
+pull and push elastic also sync the exception lists attached to rules with local
+files (sync_exceptions in the config).
 
-update   refreshes ET Open (when enabled) and the Elastic submodule; --publish
-         commits and pushes the rule content to a separate repository's new branch.
+update   refreshes upstream rules. There is no default: name a target.
+           update suricata   downloads ET Open.
+           update elastic    fetches the newest Elastic rules and pins them in upstream.lock.
+           update all        both.
+         --publish also commits and pushes the refreshed rules to a new branch in
+         a separate rules repository. Each config's Elastic version has its own
+         checkout and pin; the other commands fetch the pinned commit when needed.
 publish  publishes the already-downloaded upstream rules for review.
 """
 
@@ -41,7 +51,7 @@ from detection_tooling.elastic import (
     kibana_target,
     set_enabled,
 )
-from detection_tooling.profiles import apply_profile, is_enabled
+from detection_tooling.profiles import ProfileError, apply_profile, is_enabled
 from detection_tooling.review import (
     CYAN, DEFAULT_CHANGELOG_DIR, DIM, GREEN, RED, YELLOW,
     Tee, is_interactive, open_changelog, paint, show_changelog, supports_color,
@@ -51,12 +61,55 @@ from detection_tooling.rules import LocalRule, changed_fields, differences, load
 LIST_LIMIT = 20
 SECTION_COLORS = {"Create": GREEN, "Update": YELLOW, "Enable": GREEN, "Disable": RED}
 
+# What update and push work on. Neither command has a default.
+TARGETS = upstream.TARGETS
+TARGET_GUIDES = {
+    "update": """\
+sync.py update needs to know what to update. There is no default, so nothing was changed.
+
+  python sync.py update suricata   download the Suricata ET Open rules
+  python sync.py update elastic    fetch the newest Elastic rules for the config's version and pin them
+  python sync.py update all        both
+
+Run `python sync.py update --help` for the other options.
+""",
+    "push": """\
+sync.py push needs to know what to push. There is no default, so nothing was changed.
+
+  python sync.py push suricata   publish the Suricata rules to a review branch in your rules repository
+  python sync.py push elastic    push the Elastic rules to Kibana
+  python sync.py push all        both
+
+Run `python sync.py push --help` for the other options.
+""",
+}
+# Options that only configure the Kibana push, by argparse destination.
+KIBANA_PUSH_OPTIONS = {
+    "push_all": "--all", "force": "--force", "verbose": "--verbose", "diff": "--diff",
+    "changelog_dir": "--changelog-dir", "exceptions": "--no-exceptions",
+    "exceptions_directory": "--exceptions-directory", "profile": "--profile",
+    "rule_dirs": "--rules-dir", "use_cache": "--no-cache",
+}
+
+
+class CommandParser(argparse.ArgumentParser):
+    """Lists the targets, rather than argparse's terse error, when one is missing or unknown."""
+
+    guide = ""
+
+    def error(self, message: str):
+        if self.guide and message.startswith("the following arguments are required"):
+            self.exit(2, self.guide)
+        if self.guide and "invalid choice" in message:
+            self.exit(2, f"{self.prog}: error: {message}\n\n{self.guide}")
+        super().error(message)
+
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    commands = parser.add_subparsers(dest="command", required=True)
+    commands = parser.add_subparsers(dest="command", required=True, parser_class=CommandParser)
 
     pull_parser = commands.add_parser("pull", help="add Kibana's new custom rules to the local rules")
     add_common_arguments(pull_parser, profile=False)
@@ -69,7 +122,13 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     _add_exception_arguments(pull_parser, "pull")
 
     push_parser = commands.add_parser(
-        "push", help="review and apply the changes that make Kibana match the local rules",
+        "push", help="push Elastic rules to Kibana and publish Suricata rules to your rules repository",
+    )
+    push_parser.guide = TARGET_GUIDES["push"]
+    push_parser.add_argument(
+        "target", choices=TARGETS, metavar="{suricata,elastic,all}",
+        help="suricata: publish the downloaded ET Open rules to a review branch in your rules repository; "
+        "elastic: review and apply the changes that make Kibana match the local rules; all: both",
     )
     add_common_arguments(push_parser)
     push_parser.add_argument(
@@ -97,12 +156,30 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="show every changed line and list item of the rules push updates",
     )
     _add_exception_arguments(push_parser, "push")
-    for name, description in (("update", "refresh ET Open and the Elastic submodule"),
+    push_parser.add_argument(
+        "--branch", help="suricata, all: new branch name for the published rules "
+        "(default: upstream.publish.branch or update-YYYY-MM-DD)",
+    )
+    push_parser.add_argument(
+        "--no-push", action="store_true",
+        help="suricata, all: commit the Suricata rules and retain a local checkout without pushing",
+    )
+    for name, description in (("update", "refresh ET Open and the Elastic rules"),
                               ("publish", "commit and push upstream rules to a review branch")):
         command = commands.add_parser(name, help=description)
+        if name == "update":
+            command.guide = TARGET_GUIDES["update"]
+            command.add_argument(
+                "target", choices=TARGETS, metavar="{suricata,elastic,all}",
+                help="suricata: download the ET Open rules; elastic: fetch the newest Elastic rules for the "
+                     "config's version and pin them in upstream.lock; all: both",
+            )
         command.add_argument("--config", help="environment config file (default: config.yml next to the scripts)")
         if name == "update":
-            command.add_argument("--publish", action="store_true", help="also commit and push a review branch")
+            command.add_argument(
+                "--publish", action="store_true",
+                help="also commit and push a review branch with the sources this run updated",
+            )
         command.add_argument("--branch", help="new branch name (default: upstream.publish.branch or update-YYYY-MM-DD)")
         mode = command.add_mutually_exclusive_group()
         mode.add_argument("--no-push", action="store_true", help="commit and retain a local checkout without pushing")
@@ -110,7 +187,25 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.command == "update" and not args.publish and (args.branch or args.no_push or args.dry_run):
         parser.error("--branch, --no-push and --dry-run on update require --publish")
+    if args.command == "push":
+        _check_push_options(push_parser, args)
     return args
+
+
+def _check_push_options(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Reject options that have no effect on the chosen target instead of ignoring them."""
+    if args.dry_run and args.no_push:
+        parser.error("--dry-run and --no-push cannot be combined")
+    if args.target == "suricata":
+        defaults = vars(parser.parse_args(["all"]))
+        given = [flag for dest, flag in KIBANA_PUSH_OPTIONS.items() if getattr(args, dest) != defaults[dest]]
+        if given:
+            parser.error(f"{', '.join(given)}: only valid with the elastic or all target "
+                         "(they configure the Kibana push; suricata publishes to your rules repository)")
+    given = [flag for flag, value in (("--branch", args.branch), ("--no-push", args.no_push)) if value]
+    if args.target == "elastic" and given:
+        parser.error(f"{', '.join(given)}: only valid with the suricata or all target "
+                     "(they configure publishing the Suricata rules)")
 
 
 def _add_exception_arguments(parser: argparse.ArgumentParser, command: str) -> None:
@@ -835,25 +930,75 @@ def _pull_exceptions(kibana: Any, config: Config, args: argparse.Namespace) -> i
     return 0
 
 
+def upstream_command(args: argparse.Namespace) -> int:
+    """update <target> [--publish] and publish: refresh and/or publish upstream rule sources."""
+    config = load_config(args.config, validate_rule_dirs=False)
+    # publish has no target and covers every enabled source; --publish follows update's target.
+    sources = upstream.resolve_sources(config.upstream, getattr(args, "target", None))
+    publishing = args.command == "publish" or args.publish
+    try:
+        if publishing:
+            upstream.check_publish_repository(config.upstream)
+        if args.command == "update":
+            upstream.pull(config.upstream, sources)
+        if publishing:
+            upstream.publish(config.upstream, sources=sources, branch=args.branch,
+                             no_push=args.no_push, dry_run=args.dry_run)
+    except OSError as exc:
+        raise ToolError(str(exc)) from None
+    return 0
+
+
+def publish_suricata(args: argparse.Namespace, *, named: bool) -> int:
+    """push suricata: publish only the downloaded ET Open rules to a review branch.
+
+    With ``all`` (``named`` false) a disabled Suricata is skipped, as in ``update all``;
+    naming it explicitly while it is disabled is an error.
+    """
+    config = load_config(args.config, validate_rule_dirs=False)
+    if not named and not config.upstream.suricata_enabled:
+        print("Suricata updates are disabled; skipping the Suricata publication.")
+        return 0
+    sources = upstream.resolve_sources(config.upstream, "suricata")
+    try:
+        upstream.check_publish_repository(config.upstream)
+        upstream.publish(config.upstream, sources=sources, branch=args.branch,
+                         no_push=args.no_push, dry_run=args.dry_run)
+    except OSError as exc:
+        raise ToolError(str(exc)) from None
+    return 0
+
+
+def push_command(args: argparse.Namespace) -> int:
+    """push <target>. With all, each part runs even if the other fails; the exit code covers both."""
+    parts = []
+    if args.target in ("elastic", "all"):
+        parts.append(("Elastic rules -> Kibana", lambda: push(load(args), args)))
+    if args.target in ("suricata", "all"):
+        parts.append(("Suricata rules -> rules repository",
+                      lambda: publish_suricata(args, named=args.target == "suricata")))
+    if len(parts) == 1:
+        return parts[0][1]()
+    status = 0
+    for label, action in parts:
+        print(f"\n=== {label} ===")
+        try:
+            status = max(status, action())
+        except (ToolError, ProfileError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            status = max(status, 1)
+    if status:
+        print("\nPart of the push did not complete; see the messages above.", file=sys.stderr)
+    return status
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.command in ("update", "publish"):
-        config = load_config(args.config, validate_rule_dirs=False)
-        publishing = args.command == "publish" or args.publish
-        try:
-            if publishing:
-                upstream.check_publish_repository(config.upstream)
-            if args.command == "update":
-                upstream.pull(config.upstream)
-            if publishing:
-                upstream.publish(config.upstream, branch=args.branch, no_push=args.no_push, dry_run=args.dry_run)
-        except OSError as exc:
-            raise ToolError(str(exc)) from None
-        return 0
-    config = load(args)
-    if args.command == "pull":
-        return pull(config, args)
-    return push(config, args)
+        return upstream_command(args)
+    if args.command == "push":
+        return push_command(args)
+    return pull(load(args), args)
 
 
 if __name__ == "__main__":

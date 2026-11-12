@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Package the tooling for an air-gapped machine.
 
-Runs `sync.py update` to fetch the latest upstream rules, rebuilds vendor/ with
-every Python package the scripts need, tests an offline install from it and
-writes a .tar.gz of the project. The archive leaves out secrets (.env), the
-virtualenv, Git history, caches and this machine's push logs and reports.
+Runs `sync.py update` to fetch the latest upstream rules (all of them unless you
+name suricata or elastic), rebuilds vendor/ with every Python package the
+scripts need, tests an offline install from it and writes a .tar.gz of the
+project. The archive leaves out secrets (.env), the virtualenv, Git history,
+caches and this machine's push logs and reports.
 
 Run it with the virtualenv's Python on a machine with internet access. On the
 air-gapped machine, install from the bundle without a network:
@@ -22,7 +23,6 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-import tomllib
 from collections.abc import Sequence
 from datetime import datetime
 from fnmatch import fnmatch
@@ -30,6 +30,8 @@ from pathlib import Path, PurePosixPath
 
 from detection_tooling import TOOL_ROOT, ToolError
 from detection_tooling.cli import resolve_cli_path, run
+from detection_tooling.config import load_config
+from detection_tooling.upstream import TARGETS, elastic_requirements, ensure_checkout
 
 VENDOR = TOOL_ROOT / "vendor"
 WHEELS = VENDOR / "wheels"
@@ -40,9 +42,13 @@ PYTHON_VERSIONS = ("3.12", "3.13", "3.14")
 PLATFORMS = ("manylinux2014_x86_64", "manylinux_2_17_x86_64")
 EXCLUDED_TOP_LEVEL = {".git", ".venv", "venv", ".env", ".envrc", ".cache", "dist", "changelogs", "reports"}
 EXCLUDED_ANYWHERE = (".git", "__pycache__", ".pytest_cache", "*.egg-info", "*.py[cod]")
+# The Elastic library, KQL and Kibana load from the bundled checkout, not from vendor/.
 SMOKE_TEST = (
+    "from pathlib import Path\n"
+    "from detection_tooling import use_elastic_library\n"
+    "use_elastic_library(Path({checkout!r}).resolve())\n"
     "import build_profile, sync, validate\n"
-    "import detection_rules.misc, detection_rules.rule, detection_rules.rule_loader\n"
+    "import kibana, kql, detection_rules.misc, detection_rules.rule, detection_rules.rule_loader\n"
 )
 INSTALL_STEPS = """\
 tar -xzf {archive}
@@ -59,6 +65,10 @@ def _python_version(value: str) -> str:
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument(
+        "target", nargs="?", choices=TARGETS, metavar="{suricata,elastic,all}",
+        help="which upstream rules sync.py update refreshes before packaging (default: all)",
+    )
     parser.add_argument("--config", help="environment config file for sync.py update (default: config.yml next to the scripts)")
     parser.add_argument("--no-update", action="store_true", help="skip sync.py update and package the rules already on disk")
     parser.add_argument(
@@ -73,7 +83,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--output", type=resolve_cli_path, default=TOOL_ROOT / "dist",
         help="directory for the archive (default: dist/ next to the scripts)",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.no_update and args.target:
+        parser.error(f"--no-update skips the update, so there is nothing for the {args.target} target to refresh")
+    args.target = args.target or "all"
+    return args
 
 
 def call(description: str, *command: object, cwd: Path | None = None) -> None:
@@ -87,47 +101,23 @@ def pip(description: str, *args: object, python: object = sys.executable) -> Non
     call(description, python, "-m", "pip", "--disable-pip-version-check", "--no-input", *args)
 
 
-def vendor_requirements(requirements: Path) -> tuple[list[str], list[Path]]:
-    """Return the requirement lines with local projects pinned by name, and those projects' paths.
-
-    On the air-gapped machine pip installs the local projects from their wheels
-    in vendor/, so the requirement must name them instead of pointing at a path.
-    """
-    lines, projects = [], []
-    for line in requirements.read_text().splitlines():
-        target = line.strip().removeprefix("-e").strip()
-        if target.startswith((".", "/")):
-            project = (requirements.parent / target).resolve()
-            pyproject = project / "pyproject.toml"
-            if not pyproject.is_file():
-                raise ToolError(f"{pyproject} is missing; run git submodule update --init --recursive")
-            metadata = tomllib.loads(pyproject.read_text()).get("project", {})
-            if not {"name", "version"} <= metadata.keys():
-                raise ToolError(f"{pyproject} must set a static project name and version")
-            line = f"{metadata['name']}=={metadata['version']}"
-            projects.append(project)
-        lines.append(line)
-    return lines, projects
+def bundle_requirements(checkout: Path) -> list[str]:
+    """The tooling's requirements followed by those of the bundled Elastic version."""
+    tooling = (TOOL_ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+    return [*tooling, "", f"# Elastic's packages for {checkout.name}, from its pyproject.toml files.",
+            *elastic_requirements(checkout)]
 
 
-def build_vendor(versions: Sequence[str], platforms: Sequence[str]) -> None:
-    lines, projects = vendor_requirements(TOOL_ROOT / "requirements.txt")
+def build_vendor(versions: Sequence[str], platforms: Sequence[str], requirements: Sequence[str]) -> None:
     if VENDOR.exists():
         shutil.rmtree(VENDOR)
     WHEELS.mkdir(parents=True)
-    REQUIREMENTS.write_text("\n".join(lines) + "\n")
+    REQUIREMENTS.write_text("\n".join(requirements) + "\n", encoding="utf-8")
     with tempfile.TemporaryDirectory() as temporary:
         scratch = Path(temporary)
-        for project in projects:
-            # Build from a copy so the submodule checkout gets no build output.
-            copy = shutil.copytree(
-                project, scratch / project.name, ignore=shutil.ignore_patterns("build", "*.egg-info", "__pycache__"),
-            )
-            pip(f"Building {project.name}", "wheel", "--quiet", "--no-deps", "--wheel-dir", WHEELS, copy)
         # Pure-Python wheels work on any target. This also builds packages that
         # are only published as source, which the downloads below can't use.
-        pip("Collecting pure-Python packages", "wheel", "--quiet", "--find-links", WHEELS,
-            "--wheel-dir", scratch / "host", "-r", REQUIREMENTS)
+        pip("Collecting pure-Python packages", "wheel", "--quiet", "--wheel-dir", scratch / "host", "-r", REQUIREMENTS)
         for wheel in (scratch / "host").glob("*-none-any.whl"):
             if not (WHEELS / wheel.name).exists():
                 shutil.copy2(wheel, WHEELS)
@@ -138,7 +128,7 @@ def build_vendor(versions: Sequence[str], platforms: Sequence[str]) -> None:
             "--find-links", WHEELS, "--dest", WHEELS, "-r", REQUIREMENTS, "pip")
 
 
-def verify_install(versions: Sequence[str]) -> None:
+def verify_install(versions: Sequence[str], checkout: Path) -> None:
     """Install from vendor/ into a fresh virtualenv with no index, then import the scripts."""
     here = f"{sys.version_info.major}.{sys.version_info.minor}"
     if here not in versions:
@@ -150,22 +140,27 @@ def verify_install(versions: Sequence[str]) -> None:
         pip("Test-installing from vendor/ offline", "install", "--quiet", "--no-index",
             "--find-links", WHEELS, "-r", REQUIREMENTS, python=python)
         pip("Checking the installed packages", "check", python=python)
-        call("Importing the scripts", python, "-c", SMOKE_TEST, cwd=TOOL_ROOT)
+        smoke_test = SMOKE_TEST.format(checkout=checkout.relative_to(TOOL_ROOT).as_posix())
+        call("Importing the scripts", python, "-c", smoke_test, cwd=TOOL_ROOT)
 
 
-def excluded(relative: PurePosixPath) -> bool:
+def excluded(relative: PurePosixPath, elastic: PurePosixPath) -> bool:
     if relative.parts[0] in EXCLUDED_TOP_LEVEL:
+        return True
+    # Only the bundled version's Elastic checkout: the others need packages vendor/ doesn't hold.
+    if relative.parts[:2] == ("external", "elastic") and len(relative.parts) > 2 and relative.parts[:3] != elastic.parts:
         return True
     return any(fnmatch(part, pattern) for part in relative.parts for pattern in EXCLUDED_ANYWHERE)
 
 
-def write_archive(output: Path) -> Path:
+def write_archive(output: Path, checkout: Path) -> Path:
     output.mkdir(parents=True, exist_ok=True)
     archive = output / f"{ARCHIVE_ROOT}-{datetime.now():%Y%m%d-%H%M%S}.tar.gz"
+    elastic = PurePosixPath(checkout.relative_to(TOOL_ROOT).as_posix())
 
     def keep(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
         relative = PurePosixPath(info.name).relative_to(ARCHIVE_ROOT)
-        if relative.parts and (excluded(relative) or TOOL_ROOT.joinpath(relative) == archive):
+        if relative.parts and (excluded(relative, elastic) or TOOL_ROOT.joinpath(relative) == archive):
             return None
         return info
 
@@ -185,16 +180,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     platforms = args.platform or list(PLATFORMS)
     if not args.no_update:
         call("Fetching upstream rules with sync.py update", sys.executable, TOOL_ROOT / "sync.py", "update",
-             *(["--config", args.config] if args.config else []))
-    build_vendor(versions, platforms)
-    verify_install(versions)
-    archive = write_archive(args.output)
+             args.target, *(["--config", args.config] if args.config else []))
+    # One Elastic version per bundle: the config's. The air-gapped copy has no Git metadata to
+    # check, so its checkout must be the pinned commit now.
+    upstream = load_config(args.config, validate_rule_dirs=False).upstream
+    checkout = ensure_checkout(upstream)
+    build_vendor(versions, platforms, bundle_requirements(checkout))
+    verify_install(versions, checkout)
+    archive = write_archive(args.output, checkout)
     size = archive.stat().st_size / 1024 / 1024
-    print(f"\nCreated {archive} ({size:.0f} MB) for Python {', '.join(versions)} on {', '.join(platforms)}.")
+    print(f"\nCreated {archive} ({size:.0f} MB) with Elastic {upstream.elastic_branch} "
+          f"for Python {', '.join(versions)} on {', '.join(platforms)}.")
     print("On the air-gapped machine, run:\n")
     for step in INSTALL_STEPS.format(archive=archive.name, root=ARCHIVE_ROOT).splitlines():
         print(f"    {step}")
     print("\nThen add a .env with that environment's API key; the archive doesn't include one.")
+    print(f"The bundle serves configs for Elastic {upstream.elastic_branch}; make one per version for others.")
     return 0
 
 

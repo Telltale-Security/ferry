@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import ELASTIC_RULES_ROOT, TOOL_ROOT, ToolError
+from . import TOOL_ROOT, ToolError, elastic_library, use_elastic_library
 
 CACHE_DIR = TOOL_ROOT / ".cache" / "rules"
 CACHE_FORMAT = 1
@@ -71,7 +71,8 @@ def _library_fingerprint() -> str:
             digest.update(f"{name}={value}".encode())
     # A custom rules directory holds rules (cached by content) next to config.
     custom = os.environ.get("CUSTOM_RULES_DIR")
-    roots = [(ELASTIC_RULES_ROOT / "detection_rules", False), (ELASTIC_RULES_ROOT / "lib", False)]
+    library = elastic_library()
+    roots = [(library / "detection_rules", False), (library / "lib", False)]
     if custom:
         roots.append((Path(custom), True))
     for root, skip_rules in roots:
@@ -227,7 +228,9 @@ def _parse(files: list[tuple[str, bool]], workers: int) -> dict[str, tuple[str, 
     results: dict[str, tuple[str, Any]] = {}
     progress = sys.stdout.isatty()
     try:
-        with ProcessPoolExecutor(max_workers=workers) as pool:
+        # Workers load the same Elastic version as this process.
+        with ProcessPoolExecutor(max_workers=workers, initializer=use_elastic_library,
+                                 initargs=(elastic_library(),)) as pool:
             futures = [pool.submit(parse_rule_files, chunk) for chunk in _balanced_chunks(files, workers * 4)]
             for future in as_completed(futures):
                 for path, kind, value in future.result():

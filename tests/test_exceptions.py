@@ -416,7 +416,7 @@ class PushCommandTests(SyncTestCase):
         rules_dir = self.root / "rules"
         rules_dir.mkdir(exist_ok=True)
         local_rule = {"rule_id": "rule-git", "name": "Git download", "type": "eql", "query": "q", "tags": []}
-        arguments = ["push", "--rules-dir", str(rules_dir), "--exceptions-directory", str(self.directory),
+        arguments = ["push", "elastic", "--rules-dir", str(rules_dir), "--exceptions-directory", str(self.directory),
                      "--force", *arguments]
         if config_text is not None:
             config = self.root / "env.yml"

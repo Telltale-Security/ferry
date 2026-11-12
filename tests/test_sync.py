@@ -268,7 +268,7 @@ class PushCommandTests(unittest.TestCase):
             contextlib.redirect_stderr(output),
         ):
             code = sync.main([
-                "push", "--rules-dir", str(self.root / "rules"), "--profile", str(self.profile), *arguments,
+                "push", "elastic", "--rules-dir", str(self.root / "rules"), "--profile", str(self.profile), *arguments,
             ])
         return code, output.getvalue(), importer, setter
 
@@ -338,7 +338,7 @@ class PushCommandTests(unittest.TestCase):
             contextlib.redirect_stdout(output),
             contextlib.redirect_stderr(output),
         ):
-            code = sync.main(["push", "--rules-dir", str(self.root / "rules"), "--profile", str(self.profile), "--force"])
+            code = sync.main(["push", "elastic", "--rules-dir", str(self.root / "rules"), "--profile", str(self.profile), "--force"])
         self.assertEqual(code, 1)
         self.assertIn("[linux-new] (400) bad", output.getvalue())
         self.assertIn("Push finished with errors.", output.getvalue())
@@ -532,7 +532,7 @@ class PushCommandTests(unittest.TestCase):
             contextlib.redirect_stderr(io.StringIO()),
         ):
             with self.assertRaisesRegex(ToolError, "refresh failed"):
-                sync.main(["push", "--rules-dir", str(self.root / "rules"), "--profile", str(self.profile), "--force"])
+                sync.main(["push", "elastic", "--rules-dir", str(self.root / "rules"), "--profile", str(self.profile), "--force"])
         importer.assert_not_called()
 
 

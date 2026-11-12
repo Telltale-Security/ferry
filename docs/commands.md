@@ -3,7 +3,7 @@
 - [Common options](#common-options)
 - [`sync.py pull`](#syncpy-pull)
 - [`sync.py push`](#syncpy-push)
-- [`sync.py update` and `sync.py publish`](upstream-updates.md)
+- [`sync.py update` and `sync.py publish`](upstream-updates.md) (`sync.py push suricata` is covered there too)
 - [`validate.py rules`](#validatepy-rules)
 - [`validate.py telemetry`](#validatepy-telemetry)
 - [`prep.py`](air-gapped.md)
@@ -16,15 +16,16 @@
 
 All commands accept `--config` and use the same config file. The profile,
 rule-directory and cache options below apply to Kibana synchronization and
-validation. Upstream `sync.py update` and `sync.py publish` have their own
-[command options](upstream-updates.md#preview-and-recovery) and use the
+validation. Upstream `sync.py update` and `sync.py publish`, and `sync.py push`
+with the `suricata` target, have their own
+[command options](upstream-updates.md#command-options) and use the
 `upstream:` section of that config.
 
 | Option | Effect |
 |---|---|
 | `--config PATH` | Environment config (default: `config.yml` next to the scripts) |
 | `--profile PATH` | Profile to apply instead of the config's (not on `build_profile.py` and `sync.py pull`) |
-| `--rules-dir PATH` | Rule directory; repeat to combine several. Replaces the config's `rule_dirs` |
+| `--rules-dir PATH` | Rule directory; repeat to combine several. Replaces the config's `rule_dirs`. `{elastic}` stands for the checkout of the config's Elastic version, as in `--rules-dir '{elastic}/rules'` |
 | `--no-cache` | Parse and validate every rule file again; see [Rule cache](#rule-cache) |
 
 Paths given on the command line are relative to the current directory.
@@ -82,27 +83,43 @@ Pull also brings the local exception files up to date; see
 
 ## `sync.py push`
 
-Makes Kibana match the local rules with the profile applied. It shows every
-change first and only applies them after you confirm.
+Sends rules to their destinations. Name a target; there is no default, so
+without one the command lists the choices and changes nothing.
+
+| Target | What it does |
+|---|---|
+| `elastic` | Makes Kibana match the local rules with the profile applied. It shows every change first and only applies them after you confirm. The rest of this section describes this push. |
+| `suricata` | Publishes the downloaded ET Open rules to a new review branch in your rules repository, with no Kibana connection. See [Publish a review branch](upstream-updates.md#publish-a-review-branch). |
+| `all` | Both, Kibana first. Each part runs even if the other fails, and the exit code is non-zero if either did. A disabled Suricata (`upstream.suricata.enabled: false`) is skipped; naming `suricata` while it is disabled is an error. |
 
 ```bash
-python sync.py push                  # review, then choose y / n / r
-python sync.py push --dry-run        # review only, with no apply prompt
-python sync.py push --all            # also push the rules the profile disables
-python sync.py push --force          # apply without the viewer or confirmation
-python sync.py push --dry-run --verbose --diff > preview.txt  # full plain-text preview
+python sync.py push elastic            # review, then choose y / n / r
+python sync.py push elastic --dry-run  # review only, with no apply prompt
+python sync.py push elastic --all      # also push the rules the profile disables
+python sync.py push elastic --force    # apply without the viewer or confirmation
+python sync.py push elastic --dry-run --verbose --diff > preview.txt  # full plain-text preview
+python sync.py push suricata --dry-run # compare the Suricata rules with the rules repository
+python sync.py push all --force        # Kibana without prompts, then the Suricata review branch
 ```
 
-| Option | Effect |
-|---|---|
-| `--dry-run` | Show the changes without offering to apply them |
-| `--force` | Apply without the viewer or confirmation, for unattended runs |
-| `--all` | Push every local rule; the ones the profile disables are pushed disabled |
-| `-v`, `--verbose` | List every rule instead of the first 20 per section |
-| `--diff` | Show every changed line and list item of updated rules |
-| `--changelog-dir PATH` | Where applied-run logs go (default: `changelogs/`) |
-| `--no-exceptions` | Don't push exception lists this run |
-| `--exceptions-directory PATH` | Use another exception directory this run |
+| Option | Targets | Effect |
+|---|---|---|
+| `--dry-run` | all three | Elastic: show the changes without offering to apply them. Suricata: compare with the rules repository without committing or pushing |
+| `--force` | `elastic`, `all` | Apply without the viewer or confirmation, for unattended runs |
+| `--all` | `elastic`, `all` | Push every local rule; the ones the profile disables are pushed disabled |
+| `-v`, `--verbose` | `elastic`, `all` | List every rule instead of the first 20 per section |
+| `--diff` | `elastic`, `all` | Show every changed line and list item of updated rules |
+| `--changelog-dir PATH` | `elastic`, `all` | Where applied-run logs go (default: `changelogs/`) |
+| `--no-exceptions` | `elastic`, `all` | Don't push exception lists this run |
+| `--exceptions-directory PATH` | `elastic`, `all` | Use another exception directory this run |
+| `--branch NAME` | `suricata`, `all` | New branch name for the published Suricata rules (default: `upstream.publish.branch`, then `update-YYYY-MM-DD`) |
+| `--no-push` | `suricata`, `all` | Commit the Suricata rules and keep the local checkout without pushing; can't be combined with `--dry-run` |
+
+`--config` applies to every target. An option that has no effect on the chosen
+target is rejected rather than ignored: `push suricata --force` and
+`push elastic --branch main` both stop with an error. `--profile`,
+`--rules-dir` and `--no-cache` follow the Kibana push, so they too need the
+`elastic` or `all` target.
 
 ### Reviewing
 
@@ -182,7 +199,7 @@ The reasons in the summary line are:
 | edited in Kibana | An Elastic prebuilt rule that someone customized in Kibana; push discards those edits |
 | newer in Kibana | Kibana's copy has a higher version than the local rule; check before overwriting it |
 | profile overrides | The rule file matches Kibana; only the profile's overrides differ |
-| newer locally | The local rule has a higher version, e.g. after updating the Elastic submodule |
+| newer locally | The local rule has a higher version, e.g. after `sync.py update elastic` |
 | same version | Same version number but different content, e.g. unreleased changes in the rule files |
 | content differs | At least one side has no version number; the content differs |
 
@@ -323,7 +340,7 @@ slow, especially for ES|QL rules. Two things keep runs fast:
 - **Parallel parsing:** uncached files are parsed by up to 8 worker processes, fewer when free memory is low (each needs about 1 GB). A full load of the Elastic rules takes about 30 seconds instead of almost two minutes.
 
 A cache file belongs to one exact version of the Elastic library: the
-submodule's files, the installed Python packages and any `DR_*` settings. When
+files of the Elastic checkout, the installed Python packages and any `DR_*` settings. When
 any of these changes, the next run builds a fresh cache, and the cache files
 of older versions are cleaned up automatically. Pass `--no-cache` to any
 script to parse and validate every file again without the cache. Deleting

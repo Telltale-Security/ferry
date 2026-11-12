@@ -158,6 +158,9 @@ activemq-data/
 # Downloaded upstream rules
 /rules/
 
+# Elastic detection-rules checkout, downloaded by sync.py fetch at the commit in upstream.lock
+/external/
+
 # Parsed rule cache (see detection_tooling/rules.py)
 /.cache/
 

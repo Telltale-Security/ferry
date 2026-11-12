@@ -7,9 +7,11 @@
 # Values here win over environment variables and .env, which only fill in
 # what this file leaves out.
 
-# Rule directories to load. Several repositories can be combined.
+# Rule directories to load. Several repositories can be combined. {elastic} is
+# the checkout of this config's Elastic version (upstream.elastic.version), so
+# the Elastic rules always match the library that validates them.
 rule_dirs:
-  - external/elastic/detection-rules/rules
+  - "{elastic}/rules"
   # - ../detection-rules/rules
 
 # Where `sync.py pull` writes new rules from Kibana. Required when more than
@@ -51,6 +53,11 @@ sync_exceptions: true
 # (default: ELASTIC_API_KEY). Keys are never stored in this file.
 # api_key_env: ACME_ELASTIC_API_KEY
 
+# Skip TLS certificate verification for Kibana, Elasticsearch and the HTTPS rules
+# repository that `sync.py publish` pushes to (see upstream.publish below). Only
+# that repository is affected, not the Elastic download or the ET Open download.
+# Wins over the IGNORE_SSL_ERRORS environment variable. Insecure: prefer trusting
+# your certificate authority.
 # ignore_ssl_errors: false
 
 # Used by `validate.py telemetry`.
@@ -71,17 +78,34 @@ telemetry:
   # Skip disabled-rule readiness advice to reduce the number of index scopes.
   enabled_only: false
 
-# Used by `sync.py update` and `sync.py publish`; no Kibana API key is needed.
+# Used by `sync.py update <suricata|elastic|all>`, `sync.py publish` and
+# `sync.py push suricata`; no Kibana API key is needed.
 upstream:
   suricata:
     # Set false to skip ET Open downloads and leave destination Suricata files alone.
     enabled: true
-    # Choose the feed matching your sensors.
+    # Emerging Threats Open ruleset; must use HTTPS. Choose the feed matching your
+    # sensors; ET publishes one per Suricata version, for example:
+    # url: https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz
     url: https://rules.emergingthreats.net/open/suricata/emerging.rules.tar.gz
-    # Created only on update; keep this under the gitignored rules/ directory.
+    # Created only on update and replaced completely each time; keep this under the
+    # gitignored rules/ directory. Environments with different feeds need
+    # different directories, or each update overwrites the other's rules.
     directory: rules/suricata/et-open
   elastic:
-    submodule: external/elastic/detection-rules
+    # Where Elastic's detection-rules are downloaded from: an HTTPS or SSH clone
+    # URL, or a local path, such as an internal mirror. Each version gets its own
+    # checkout, external/elastic/detection-rules-<version>, at the commit that
+    # upstream.lock (committed with this tooling) pins for it. Commands fetch it
+    # when they need it; `sync.py update elastic` moves the pin to the newest commit.
+    # repository: https://github.com/elastic/detection-rules.git
+    # Your Elastic Stack version: the branch of Elastic's detection-rules this
+    # config uses (branches are named like the version, e.g. 9.5). Configs for
+    # different versions can coexist; each version needs its own virtualenv, as
+    # its Python packages differ. Quote it: an unquoted 9.5 is a number, and 9.10
+    # would become 9.1. Unset, the config follows upstream's default branch (main),
+    # the development version, which can be ahead of your stack.
+    # version: "9.5"
   publish:
     # Placeholder: set the clone URL of your separate deployment rules repository.
     repository: null
@@ -94,3 +118,11 @@ upstream:
     suricata_directory: suricata/et-open
     # Receives rules/, rules_building_block/, LICENSE.txt and NOTICE.txt from Elastic.
     elastic_directory: elastic
+    # For an HTTPS repository: the environment variable (set it in .env) holding a
+    # personal access token that can write to it (default: GIT_PAT). This is a
+    # variable name, never the token itself. Only that repository gets the token;
+    # SSH and local repositories ignore it. Use one name per environment.
+    # token_env: ACME_GIT_PAT
+    # User name sent with the token. GitHub and GitLab accept any non-blank name;
+    # set this for hosts that need a real one (default: x-access-token).
+    # username: x-access-token

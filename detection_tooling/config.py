@@ -11,17 +11,25 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 from urllib.parse import urlsplit
 
 import yaml
 
-from . import TOOL_ROOT, ToolError
+from . import ELASTIC_ROOT, TOOL_ROOT, UPSTREAM_LOCK, ToolError
 
 DEFAULT_CONFIG = TOOL_ROOT / "config.yml"
 ET_OPEN_URL = "https://rules.emergingthreats.net/open/suricata/emerging.rules.tar.gz"
+ELASTIC_REPOSITORY = "https://github.com/elastic/detection-rules.git"
+# The Elastic branch for configs that name no version: upstream's default branch, its development version.
+DEFAULT_ELASTIC_BRANCH = "main"
+# In rule_dirs and --rules-dir: the Elastic checkout of the config's version.
+ELASTIC_PLACEHOLDER = "{elastic}"
+DEFAULT_GIT_TOKEN_ENV = "GIT_PAT"
+# GitHub and GitLab accept any non-blank user name with a personal access token.
+DEFAULT_GIT_USERNAME = "x-access-token"
 
 SECTIONS = {
     "kibana": ("url", "space"),
@@ -53,14 +61,42 @@ class Telemetry:
 @dataclass(frozen=True)
 class UpstreamConfig:
     suricata_directory: Path = TOOL_ROOT / "rules" / "suricata" / "et-open"
-    elastic_submodule: Path = TOOL_ROOT / "external" / "elastic" / "detection-rules"
+    # Fixed locations rather than settings: one checkout per Elastic version under elastic_root, whose
+    # commits upstream.lock pins. The scripts load the Elastic library from the config's checkout.
+    elastic_root: Path = ELASTIC_ROOT
+    elastic_lock: Path = UPSTREAM_LOCK
+    elastic_repository: str = ELASTIC_REPOSITORY
     suricata_enabled: bool = True
     suricata_url: str = ET_OPEN_URL
+    elastic_version: str | None = None  # Elastic Stack version, e.g. "9.5"; None follows upstream's default branch
     repository: str | None = None
     base_branch: str = "main"
     branch: str | None = None
     suricata_target: str = "suricata/et-open"
     elastic_target: str = "elastic"
+    # Name of the environment variable holding a personal access token for an HTTPS
+    # rules repository. The token itself is only ever read from the environment.
+    token_env: str = DEFAULT_GIT_TOKEN_ENV
+    username: str = DEFAULT_GIT_USERNAME
+    # The top-level ignore_ssl_errors setting (config file, else IGNORE_SSL_ERRORS), which
+    # here skips certificate verification for the rules repository.
+    ignore_ssl_errors: bool = False
+    # The --config value that selects this config, for advice in messages; None for the default config.
+    config_argument: str | None = None
+
+    @property
+    def git_token(self) -> str | None:
+        return os.environ.get(self.token_env, "").strip() or None
+
+    @property
+    def elastic_branch(self) -> str:
+        """The Elastic branch this config follows: its version, or upstream's default branch."""
+        return self.elastic_version or DEFAULT_ELASTIC_BRANCH
+
+    @property
+    def elastic_directory(self) -> Path:
+        """The checkout of this config's Elastic version."""
+        return self.elastic_root / f"detection-rules-{self.elastic_branch}"
 
 
 @dataclass(frozen=True)
@@ -148,8 +184,9 @@ def _upstream_config(data: dict[str, Any], base: Path, where: str) -> UpstreamCo
     settings = data.get("upstream") or {}
     allowed = {
         "suricata": {"enabled", "url", "directory"},
-        "elastic": {"submodule"},
-        "publish": {"repository", "base_branch", "branch", "suricata_directory", "elastic_directory"},
+        "elastic": {"repository", "version"},
+        "publish": {"repository", "base_branch", "branch", "suricata_directory", "elastic_directory",
+                    "token_env", "username"},
     }
     sections = {}
     for name, keys in allowed.items():
@@ -157,6 +194,9 @@ def _upstream_config(data: dict[str, Any], base: Path, where: str) -> UpstreamCo
         value = {} if value is None else value
         if not isinstance(value, dict):
             raise ToolError(f"{where}upstream.{name} must be a mapping")
+        if name == "elastic" and "submodule" in value:
+            raise ToolError(f"{where}upstream.elastic.submodule is no longer used: each Elastic version is now "
+                            "downloaded to external/elastic/detection-rules-<version>; remove the setting")
         unknown = set(value) - keys
         if unknown:
             raise ToolError(f"{where}unknown upstream.{name} key(s): {', '.join(sorted(map(str, unknown)))}")
@@ -181,19 +221,48 @@ def _upstream_config(data: dict[str, Any], base: Path, where: str) -> UpstreamCo
             raise ToolError(f"{where}upstream.publish.{key} must be a relative subdirectory")
         return str(path)
 
-    repository = string("publish", "repository")
-    if repository and not urlsplit(repository).scheme and not re.match(r"[^/]+@[^:]+:", repository):
-        repository = str(_resolve(repository, base))
+    version = sections["elastic"].get("version")
+    # Elastic names its branches after the Stack version. An unquoted 9.5 is a YAML
+    # number (and 9.10 would silently become 9.1), so only quoted text is accepted.
+    if version is not None and (not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+", version.strip())):
+        raise ToolError(f'{where}upstream.elastic.version must be a quoted MAJOR.MINOR Elastic Stack version, such as "9.5"')
+
+    token_env = string("publish", "token_env") or DEFAULT_GIT_TOKEN_ENV
+    if (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", token_env)
+            or re.match(r"(?:gh[pousr]|github_pat|glpat)[_-]", token_env)):  # a pasted GitHub or GitLab token
+        raise ToolError(f"{where}upstream.publish.token_env must be the name of an environment variable "
+                        "that holds the token, not the token itself")
+    username = string("publish", "username") or DEFAULT_GIT_USERNAME
+    if re.search(r"[:\s\x00-\x1f\x7f]", username):
+        raise ToolError(f"{where}upstream.publish.username must not contain ':', whitespace or control characters")
+
+    def repository(section: str) -> str | None:
+        """A clone URL as given, or a local repository path resolved against the config file."""
+        value = string(section, "repository")
+        if value and not urlsplit(value).scheme and not re.match(r"[^/]+@[^:]+:", value):
+            value = str(_resolve(value, base))
+        return value
+
+    elastic_repository = repository("elastic") or ELASTIC_REPOSITORY
+    # The checkout holds code the scripts run, so it must not arrive over an unauthenticated transport.
+    if urlsplit(elastic_repository).scheme in ("http", "git"):
+        raise ToolError(f"{where}upstream.elastic.repository must use HTTPS, SSH or a local path, not "
+                        f"{urlsplit(elastic_repository).scheme}://")
     config = UpstreamConfig(
         suricata_directory=local_path(string("suricata", "directory") or "rules/suricata/et-open"),
-        elastic_submodule=local_path(string("elastic", "submodule") or "external/elastic/detection-rules"),
+        elastic_root=ELASTIC_ROOT,
+        elastic_lock=UPSTREAM_LOCK,
+        elastic_repository=elastic_repository,
         suricata_enabled=enabled,
         suricata_url=string("suricata", "url") or ET_OPEN_URL,
-        repository=repository,
+        elastic_version=version.strip() if version is not None else None,
+        repository=repository("publish"),
         base_branch=string("publish", "base_branch") or "main",
         branch=string("publish", "branch"),
         suricata_target=target("suricata_directory", "suricata/et-open"),
         elastic_target=target("elastic_directory", "elastic"),
+        token_env=token_env,
+        username=username,
     )
     first, second = PurePosixPath(config.suricata_target), PurePosixPath(config.elastic_target)
     if first == second or first in second.parents or second in first.parents:
@@ -216,6 +285,8 @@ def load_config(
     scripts is used when present. CLI paths are relative to the working
     directory and replace the file's values. Upstream-only commands skip
     rule-directory existence checks because they do not load Kibana rules.
+    In rule directories, {elastic} stands for the checkout of the config's
+    Elastic version.
     """
     if config_path:
         path: Path | None = _resolve(config_path, Path.cwd())
@@ -227,19 +298,28 @@ def load_config(
     base = path.parent if path else Path.cwd()
     where = f"{path}: " if path else ""
 
+    ignore_ssl = data.get("ignore_ssl_errors")
+    if ignore_ssl is None:
+        ignore_ssl = os.environ.get("IGNORE_SSL_ERRORS", "").strip().lower() in ("1", "true", "yes")
+    elif not isinstance(ignore_ssl, bool):
+        raise ToolError(f"{where}ignore_ssl_errors must be true or false")
+    upstream = replace(_upstream_config(data, base, where), ignore_ssl_errors=ignore_ssl,
+                       config_argument=config_path or None)
+
     configured_dirs = data.get("rule_dirs") or []
     if not isinstance(configured_dirs, list) or not all(
         isinstance(value, str) and value.strip() for value in configured_dirs
     ):
         raise ToolError(f"{where}rule_dirs must be a list of paths")
+
+    def rule_dir(value: str, relative_to: Path) -> Path:
+        return _resolve(value.replace(ELASTIC_PLACEHOLDER, str(upstream.elastic_directory)), relative_to)
+
     if rule_dirs:
-        dirs = [_resolve(value, Path.cwd()) for value in rule_dirs]
+        dirs = [rule_dir(value, Path.cwd()) for value in rule_dirs]
     else:
-        dirs = [_resolve(value, base) for value in configured_dirs]
+        dirs = [rule_dir(value, base) for value in configured_dirs]
     dirs = list(dict.fromkeys(dirs))
-    missing = [str(directory) for directory in dirs if not directory.is_dir()]
-    if validate_rule_dirs and missing:
-        raise ToolError("rule directories do not exist:\n  " + "\n  ".join(missing))
 
     pull_directory = _string(data, "pull_directory", where)
     profile_value = _string(data, "profile", where)
@@ -255,12 +335,6 @@ def load_config(
     patterns = telemetry.get("fallback_index_patterns") or []
     if not isinstance(patterns, list) or not all(isinstance(value, str) and value.strip() for value in patterns):
         raise ToolError(f"{where}telemetry.fallback_index_patterns must be a list of index patterns")
-
-    ignore_ssl = data.get("ignore_ssl_errors")
-    if ignore_ssl is None:
-        ignore_ssl = os.environ.get("IGNORE_SSL_ERRORS", "").strip().lower() in ("1", "true", "yes")
-    elif not isinstance(ignore_ssl, bool):
-        raise ToolError(f"{where}ignore_ssl_errors must be true or false")
 
     preserve_exceptions = data.get("preserve_exceptions", True)
     if not isinstance(preserve_exceptions, bool):
@@ -284,7 +358,7 @@ def load_config(
     def env(name: str) -> str | None:
         return os.environ.get(name, "").strip() or None
 
-    return Config(
+    config = Config(
         path=path,
         rule_dirs=tuple(dirs),
         pull_directory=_resolve(pull_directory, base) if pull_directory else None,
@@ -309,5 +383,21 @@ def load_config(
             mapping_cache_ttl=_integer(telemetry, "mapping_cache_ttl", f"{where}telemetry.", 300, 0),
             enabled_only=enabled_only,
         ),
-        upstream=_upstream_config(data, base, where),
+        upstream=upstream,
     )
+    if validate_rule_dirs:
+        check_rule_dirs(config)
+    return config
+
+
+def check_rule_dirs(config: Config) -> None:
+    """The rule directories must exist, and Elastic's rules must come from the config's own version."""
+    upstream = config.upstream
+    for directory in config.rule_dirs:
+        if directory.is_relative_to(upstream.elastic_root) and not directory.is_relative_to(upstream.elastic_directory):
+            raise ToolError(f"rule directory {directory} isn't in the checkout of this config's Elastic version "
+                            f"({upstream.elastic_branch}); write it as {ELASTIC_PLACEHOLDER}/rules so it follows "
+                            "upstream.elastic.version")
+    missing = [str(directory) for directory in config.rule_dirs if not directory.is_dir()]
+    if missing:
+        raise ToolError("rule directories do not exist:\n  " + "\n  ".join(missing))

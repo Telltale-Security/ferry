@@ -9,9 +9,10 @@ from pathlib import Path
 
 import dotenv
 
-from . import TOOL_ROOT, ToolError
-from .config import Config, load_config
+from . import TOOL_ROOT, ToolError, use_elastic_library
+from .config import Config, check_rule_dirs, load_config
 from .profiles import Profile, ProfileError, load_profile
+from .upstream import check_requirements, ensure_checkout
 
 
 def add_common_arguments(parser: argparse.ArgumentParser, *, profile: bool = True) -> None:
@@ -31,11 +32,22 @@ def add_common_arguments(parser: argparse.ArgumentParser, *, profile: bool = Tru
 
 
 def load(args: argparse.Namespace) -> Config:
-    return load_config(
+    """The config for commands that work with rules, with its Elastic version's library loaded.
+
+    The checkout of that version is fetched at its pinned commit first when it is missing or at
+    another commit, so its rule directories can live inside it.
+    """
+    config = load_config(
         args.config,
         rule_dirs=getattr(args, "rule_dirs", None),
         profile=getattr(args, "profile", None),
+        validate_rule_dirs=False,
     )
+    checkout = ensure_checkout(config.upstream)
+    check_rule_dirs(config)
+    check_requirements(config.upstream)
+    use_elastic_library(checkout)
+    return config
 
 
 def selected_profile(config: Config) -> Profile | None:

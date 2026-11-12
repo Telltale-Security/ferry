@@ -8,10 +8,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from detection_tooling import ELASTIC_RULES_ROOT, ToolError, rules
+from detection_tooling import ToolError, rules
+from tests import ELASTIC_CHECKOUT
 from detection_tooling.rules import load_rule_files, load_rules
 
-SOURCES = ELASTIC_RULES_ROOT / "rules"
+SOURCES = ELASTIC_CHECKOUT / "rules"
 KQL_RULE = SOURCES / "windows/collection_posh_screen_grabber.toml"
 EQL_RULE = SOURCES / "linux/command_and_control_elastic_endpoint_shell_execution.toml"
 DEPRECATED_RULE = SOURCES / "_deprecated/apm_null_user_agent.toml"

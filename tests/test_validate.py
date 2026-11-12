@@ -13,13 +13,14 @@ import yaml
 
 import sync
 import validate
-from detection_tooling import ELASTIC_RULES_ROOT, config as config_module
+from detection_tooling import config as config_module
+from tests import ELASTIC_CHECKOUT
 from detection_tooling.rules import load_rules
 from detection_tooling import telemetry_cache, telemetry_report
 
 from tests.test_telemetry import FakeElasticsearch
 
-SAMPLE_RULE = ELASTIC_RULES_ROOT / "rules/windows/discovery_enumerating_domain_trusts_via_nltest.toml"
+SAMPLE_RULE = ELASTIC_CHECKOUT / "rules/windows/discovery_enumerating_domain_trusts_via_nltest.toml"
 
 
 class FakeClient(FakeElasticsearch):

@@ -15,7 +15,8 @@ import yaml
 from kibana import Kibana, RuleResource
 
 import build_profile
-from detection_tooling import ELASTIC_RULES_ROOT, ToolError, config as config_module
+from detection_tooling import ToolError, config as config_module
+from tests import ELASTIC_CHECKOUT
 from detection_tooling.profiles import ProfileError, apply_profile, load_profile
 from detection_tooling.rules import LocalRule
 
@@ -232,8 +233,8 @@ class BuildProfileCommandTests(unittest.TestCase):
 
     def test_builds_usable_profile_with_real_rule_loading_and_http_client(self):
         sources = [
-            ELASTIC_RULES_ROOT / "rules/windows/discovery_enumerating_domain_trusts_via_nltest.toml",
-            ELASTIC_RULES_ROOT / "rules/windows/persistence_powershell_profiles.toml",
+            ELASTIC_CHECKOUT / "rules/windows/discovery_enumerating_domain_trusts_via_nltest.toml",
+            ELASTIC_CHECKOUT / "rules/windows/persistence_powershell_profiles.toml",
         ]
         rule_dirs = [self.root / "first", self.root / "second"]
         rule_data = []
