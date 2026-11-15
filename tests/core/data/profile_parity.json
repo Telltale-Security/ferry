@@ -1,0 +1,276 @@
+[
+  {
+    "scenario": 11,
+    "rules": [
+      {
+        "rule_id": "r-0",
+        "name": "Rule 0",
+        "enabled": false,
+        "tags": [
+          "OS: Windows",
+          "Tactic: Execution"
+        ]
+      },
+      {
+        "rule_id": "r-1",
+        "name": "Rule 1",
+        "enabled": true,
+        "tags": [
+          "OS: Linux",
+          "Tactic: Discovery"
+        ]
+      },
+      {
+        "rule_id": "r-2",
+        "name": "Rule 2",
+        "enabled": false,
+        "tags": [
+          "OS: Linux",
+          "Tactic: Discovery"
+        ]
+      },
+      {
+        "rule_id": "r-3",
+        "name": "Rule 3",
+        "enabled": false,
+        "tags": [
+          "OS: Windows",
+          "Tactic: Discovery"
+        ]
+      },
+      {
+        "rule_id": "r-4",
+        "name": "Rule 4",
+        "enabled": false,
+        "tags": [
+          "OS: Linux",
+          "Tactic: Discovery"
+        ]
+      },
+      {
+        "rule_id": "r-5",
+        "name": "Rule 5",
+        "enabled": true,
+        "tags": [
+          "OS: Linux",
+          "Tactic: Discovery"
+        ]
+      },
+      {
+        "rule_id": "r-6",
+        "name": "Rule 6",
+        "enabled": true,
+        "tags": [
+          "OS: Linux",
+          "Tactic: Execution"
+        ]
+      },
+      {
+        "rule_id": "r-7",
+        "name": "Rule 7",
+        "enabled": false,
+        "tags": [
+          "OS: Linux",
+          "Tactic: Discovery"
+        ]
+      }
+    ],
+    "desired": {
+      "r-0": true,
+      "r-1": true,
+      "r-2": true,
+      "r-3": true,
+      "r-4": false,
+      "r-5": true,
+      "r-6": true,
+      "r-7": true
+    },
+    "profile": {
+      "schema_version": 1,
+      "name": "Parity",
+      "rules": {}
+    },
+    "use_tags": false,
+    "names": {
+      "r-0": "Rule 0\n untrusted: # YAML",
+      "r-1": "Rule 1\n untrusted: # YAML",
+      "r-2": "Rule 2\n untrusted: # YAML",
+      "r-3": "Rule 3\n untrusted: # YAML",
+      "r-4": "Rule 4\n untrusted: # YAML",
+      "r-5": "Rule 5\n untrusted: # YAML",
+      "r-6": "Rule 6\n untrusted: # YAML",
+      "r-7": "Rule 7\n untrusted: # YAML"
+    },
+    "expected": {
+      "schema_version": 1,
+      "name": "Parity",
+      "defaults": {
+        "enabled": false
+      },
+      "rules": {
+        "r-0": {
+          "enabled": true
+        },
+        "r-1": {
+          "enabled": true
+        },
+        "r-2": {
+          "enabled": true
+        },
+        "r-3": {
+          "enabled": true
+        },
+        "r-4": {
+          "enabled": false
+        },
+        "r-5": {
+          "enabled": true
+        },
+        "r-6": {
+          "enabled": true
+        },
+        "r-7": {
+          "enabled": true
+        }
+      }
+    },
+    "yaml": "# Detection profile (detection-rules-v1).\n# Per-rule overrides take precedence over match entries.\nschema_version: 1\nname: Parity\ndefaults:\n  enabled: false\nrules:\n  r-0:  # Rule 0 untrusted: # YAML\n    enabled: true\n  r-1:  # Rule 1 untrusted: # YAML\n    enabled: true\n  r-2:  # Rule 2 untrusted: # YAML\n    enabled: true\n  r-3:  # Rule 3 untrusted: # YAML\n    enabled: true\n  r-4:  # Rule 4 untrusted: # YAML\n    enabled: false\n  r-5:  # Rule 5 untrusted: # YAML\n    enabled: true\n  r-6:  # Rule 6 untrusted: # YAML\n    enabled: true\n  r-7:  # Rule 7 untrusted: # YAML\n    enabled: true\n"
+  },
+  {
+    "scenario": 15,
+    "rules": [
+      {
+        "rule_id": "r-0",
+        "name": "Rule 0",
+        "enabled": false,
+        "tags": [
+          "OS: Windows",
+          "Tactic: Discovery"
+        ]
+      },
+      {
+        "rule_id": "r-1",
+        "name": "Rule 1",
+        "enabled": true,
+        "tags": [
+          "OS: Windows",
+          "Tactic: Execution"
+        ]
+      },
+      {
+        "rule_id": "r-2",
+        "name": "Rule 2",
+        "enabled": false,
+        "tags": [
+          "OS: Linux",
+          "Tactic: Execution"
+        ]
+      },
+      {
+        "rule_id": "r-3",
+        "name": "Rule 3",
+        "enabled": false,
+        "tags": [
+          "OS: Windows",
+          "Tactic: Discovery"
+        ]
+      },
+      {
+        "rule_id": "r-4",
+        "name": "Rule 4",
+        "enabled": false,
+        "tags": [
+          "OS: Windows",
+          "Tactic: Discovery"
+        ]
+      },
+      {
+        "rule_id": "r-5",
+        "name": "Rule 5",
+        "enabled": true,
+        "tags": [
+          "OS: Linux",
+          "Tactic: Execution"
+        ]
+      },
+      {
+        "rule_id": "r-6",
+        "name": "Rule 6",
+        "enabled": false,
+        "tags": [
+          "OS: Linux",
+          "Tactic: Execution"
+        ]
+      },
+      {
+        "rule_id": "r-7",
+        "name": "Rule 7",
+        "enabled": false,
+        "tags": [
+          "OS: Windows",
+          "Tactic: Discovery"
+        ]
+      }
+    ],
+    "desired": {
+      "r-0": true,
+      "r-1": true,
+      "r-2": false,
+      "r-3": false,
+      "r-4": true,
+      "r-5": true,
+      "r-6": true,
+      "r-7": true
+    },
+    "profile": {
+      "schema_version": 1,
+      "name": "Parity",
+      "rules": {}
+    },
+    "use_tags": true,
+    "names": {
+      "r-0": "Rule 0\n untrusted: # YAML",
+      "r-1": "Rule 1\n untrusted: # YAML",
+      "r-2": "Rule 2\n untrusted: # YAML",
+      "r-3": "Rule 3\n untrusted: # YAML",
+      "r-4": "Rule 4\n untrusted: # YAML",
+      "r-5": "Rule 5\n untrusted: # YAML",
+      "r-6": "Rule 6\n untrusted: # YAML",
+      "r-7": "Rule 7\n untrusted: # YAML"
+    },
+    "expected": {
+      "schema_version": 1,
+      "name": "Parity",
+      "defaults": {
+        "enabled": false
+      },
+      "match": [
+        {
+          "where": {
+            "tags_contain_all": [
+              "OS: Windows"
+            ]
+          },
+          "set": {
+            "enabled": true
+          }
+        }
+      ],
+      "rules": {
+        "r-2": {
+          "enabled": false
+        },
+        "r-3": {
+          "enabled": false
+        },
+        "r-5": {
+          "enabled": true
+        },
+        "r-6": {
+          "enabled": true
+        }
+      }
+    },
+    "yaml": "# Detection profile (detection-rules-v1).\n# Per-rule overrides take precedence over match entries.\nschema_version: 1\nname: Parity\ndefaults:\n  enabled: false\nmatch:\n- where:\n    tags_contain_all:\n    - 'OS: Windows'\n  set:\n    enabled: true\nrules:\n  r-2:  # Rule 2 untrusted: # YAML\n    enabled: false\n  r-3:  # Rule 3 untrusted: # YAML\n    enabled: false\n  r-5:  # Rule 5 untrusted: # YAML\n    enabled: true\n  r-6:  # Rule 6 untrusted: # YAML\n    enabled: true\n"
+  }
+]

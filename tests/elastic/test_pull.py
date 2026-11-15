@@ -9,8 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import sync
+from tests.elastic import isolate_cli
 from detection_tooling import ToolError, config as config_module, rules as rules_module
-from tests import ELASTIC_CHECKOUT
+from tests.elastic import ELASTIC_CHECKOUT
 from detection_tooling.rules import LocalRule, parse_rule_files
 
 
@@ -30,6 +31,7 @@ class PullStackMetadataTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        isolate_cli(self, self.root)
         self.rules_dir = self.root / "rules"
         self.rules_dir.mkdir()
         self.local = {}

@@ -13,12 +13,13 @@ import yaml
 
 import sync
 import validate
-from detection_tooling import config as config_module
-from tests import ELASTIC_CHECKOUT
+from detection_tooling import cli, config as config_module
+from detection_tooling.workspace import Workspace
+from tests.elastic import ELASTIC_CHECKOUT
 from detection_tooling.rules import load_rules
 from detection_tooling import telemetry_cache, telemetry_report
 
-from tests.test_telemetry import FakeElasticsearch
+from tests.core.test_telemetry import FakeElasticsearch
 
 SAMPLE_RULE = ELASTIC_CHECKOUT / "rules/windows/discovery_enumerating_domain_trusts_via_nltest.toml"
 
@@ -41,11 +42,9 @@ class CommandTestCase(unittest.TestCase):
         patcher = patch.object(config_module, "DEFAULT_CONFIG", self.root / "absent.yml")
         patcher.start()
         self.addCleanup(patcher.stop)
-        for module, name, value in (
-            (telemetry_cache, "CACHE_DIR", self.root / "cache"),
-            (telemetry_report, "DEFAULT_REPORT_DIR", self.root / "reports"),
-        ):
-            patcher = patch.object(module, name, value)
+        for name, value in (("workspace_for", Workspace(self.root)), ("ensure_checkout", ELASTIC_CHECKOUT),
+                            ("check_requirements", None), ("use_elastic_library", None)):
+            patcher = patch.object(cli, name, return_value=value)
             patcher.start()
             self.addCleanup(patcher.stop)
         environment = patch.dict(os.environ, {
@@ -124,7 +123,6 @@ class ValidateTelemetryTests(CommandTestCase):
         self.assertNotIn("TLS certificate verification is disabled", text)
 
     def test_unverified_tls_warns_once_per_run_and_preserves_other_warnings(self):
-        from elastic_transport import SecurityWarning
         from urllib3.exceptions import InsecureRequestWarning
 
         class WarningClient(FakeClient):
@@ -137,18 +135,14 @@ class ValidateTelemetryTests(CommandTestCase):
                 return super().search(**kwargs)
 
         def make_client(config, **_kwargs):
-            self.assertTrue(config.ignore_ssl_errors)
-            warnings.warn(
-                "Connecting to 'https://es.example' using TLS with verify_certs=False is insecure",
-                SecurityWarning,
-            )
+            self.assertFalse(config.verify_tls)
             warnings.warn("Unverified HTTPS request to es.example", InsecureRequestWarning)
-            warnings.warn("A different security warning", SecurityWarning)
+            warnings.warn("A different warning", UserWarning)
             warnings.warn("An unrelated warning", RuntimeWarning)
             return WarningClient()
 
         def make_kibana(config):
-            self.assertTrue(config.ignore_ssl_errors)
+            self.assertFalse(config.verify_tls)
             warnings.warn("Unverified HTTPS request to kibana.example", InsecureRequestWarning)
             return object()
 
@@ -169,7 +163,7 @@ class ValidateTelemetryTests(CommandTestCase):
 
         self.assertEqual(
             [(warning.category, str(warning.message)) for warning in recorded],
-            [(SecurityWarning, "A different security warning"), (RuntimeWarning, "An unrelated warning")] * 2,
+            [(UserWarning, "A different warning"), (RuntimeWarning, "An unrelated warning")] * 2,
         )
 
     def test_unavailable_telemetry_fails(self):
@@ -263,7 +257,7 @@ class ValidateTelemetryTests(CommandTestCase):
         self.assertEqual(code, 1)
         self.assertIn("0 unavailable, 1 unknown", text)
         self.assertIn("document search failed: unreachable", text)
-        [report] = (self.root / "reports").glob("*.txt")
+        [report] = (self.root / "reports/telemetry").glob("*.txt")
         self.assertIn("Result: UNKNOWN", report.read_text())
 
     def test_invalid_performance_cli_values_are_rejected(self):

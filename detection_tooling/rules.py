@@ -15,16 +15,20 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import os
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from . import TOOL_ROOT, ToolError, elastic_library, use_elastic_library
+
+_LOG = logging.getLogger("detection_tooling")
 
 CACHE_DIR = TOOL_ROOT / ".cache" / "rules"
 CACHE_FORMAT = 1
@@ -90,14 +94,15 @@ def _library_fingerprint() -> str:
 class _Cache:
     """Loaded rules keyed by the SHA-256 of their file's content."""
 
-    def __init__(self, enabled: bool):
-        self.enabled = enabled
+    def __init__(self, enabled: bool, directory: Path | None = None):
+        self.directory = directory
+        self.enabled = enabled = enabled and directory is not None
         self.path: Path | None = None
         self.entries: dict[str, Any] = {}
         self.added = 0
         if not enabled:
             return
-        self.path = CACHE_DIR / f"{_library_fingerprint()[:32]}.json"
+        self.path = directory / f"{_library_fingerprint()[:32]}.json"
         try:
             data = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -118,23 +123,23 @@ class _Cache:
             return
         temporary: Path | None = None
         try:
-            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            self.directory.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(
-                "w", encoding="utf-8", dir=CACHE_DIR, prefix=".rules-", suffix=".tmp", delete=False,
+                "w", encoding="utf-8", dir=self.directory, prefix=".rules-", suffix=".tmp", delete=False,
             ) as stream:
                 temporary = Path(stream.name)
                 json.dump({"format": CACHE_FORMAT, "entries": self.entries}, stream)
             os.replace(temporary, self.path)
             temporary = None
             older = sorted(
-                (path for path in CACHE_DIR.glob("*.json") if path != self.path),
+                (path for path in self.directory.glob("*.json") if path != self.path),
                 key=lambda path: path.stat().st_mtime, reverse=True,
             )
             for path in older[KEEP_CACHES:]:
                 path.unlink(missing_ok=True)
         except OSError as exc:
             # The cache only saves time; a run never fails because of it.
-            print(f"WARNING: could not update the rule cache in {CACHE_DIR}: {exc}", file=sys.stderr)
+            _LOG.warning("could not update the rule cache in %s: %s", self.directory, exc)
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
@@ -219,14 +224,15 @@ def _balanced_chunks(files: list[tuple[str, bool]], count: int) -> list[list[str
     return [chunk for chunk in (ordered[index::count] for index in range(count)) if chunk]
 
 
-def _parse(files: list[tuple[str, bool]], workers: int) -> dict[str, tuple[str, Any]]:
+def _parse(files: list[tuple[str, bool]], workers: int, progress: Callable[[str], None] | None = None) -> dict[str, tuple[str, Any]]:
     paths = [path for path, _slow in files]
     if workers <= 1 or len(files) < SERIAL_LIMIT:
         return {path: (kind, value) for path, kind, value in parse_rule_files(paths)}
 
-    print(f"Parsing {len(files)} rule files with {workers} workers ...", flush=True)
+    emit = progress or _LOG.info
+    emit(f"Parsing {len(files)} rule files with {workers} workers ...")
     results: dict[str, tuple[str, Any]] = {}
-    progress = sys.stdout.isatty()
+    interactive = progress is not None and sys.stdout.isatty()
     try:
         # Workers load the same Elastic version as this process.
         with ProcessPoolExecutor(max_workers=workers, initializer=use_elastic_library,
@@ -235,12 +241,12 @@ def _parse(files: list[tuple[str, bool]], workers: int) -> dict[str, tuple[str, 
             for future in as_completed(futures):
                 for path, kind, value in future.result():
                     results[path] = (kind, value)
-                if progress:
+                if interactive:
                     print(f"\r  {len(results)}/{len(files)} parsed", end="", flush=True)
     except (OSError, RuntimeError) as exc:  # e.g. no permission to start processes
-        print(f"\nWARNING: parallel parsing failed ({exc}); parsing in this process", file=sys.stderr)
+        _LOG.warning("parallel parsing failed (%s); parsing in this process", exc)
         return {path: (kind, value) for path, kind, value in parse_rule_files(paths)}
-    if progress:
+    if interactive:
         print()
     return results
 
@@ -256,10 +262,11 @@ def rule_files(dirs: tuple[Path, ...] | list[Path]) -> list[Path]:
     return list(dict.fromkeys(path.resolve() for path in files))
 
 
-def load_rule_files(dirs: tuple[Path, ...] | list[Path], *, use_cache: bool = True) -> LoadResult:
+def load_rule_files(dirs: tuple[Path, ...] | list[Path], *, use_cache: bool = True,
+                    cache_dir: Path | None = None, progress: Callable[[str], None] | None = None) -> LoadResult:
     """Load every rule under the directories, collecting failures instead of stopping."""
     started = time.perf_counter()
-    cache = _Cache(use_cache)
+    cache = _Cache(use_cache, cache_dir)
     result = LoadResult()
     files = rule_files(dirs)
     keys: dict[Path, str] = {}
@@ -280,7 +287,7 @@ def load_rule_files(dirs: tuple[Path, ...] | list[Path], *, use_cache: bool = Tr
             to_parse.append((str(path), b'language = "esql"' in content))
 
     if to_parse:
-        parsed = _parse(to_parse, worker_count(len(to_parse)))
+        parsed = _parse(to_parse, worker_count(len(to_parse)), progress=progress)
         for path_text, _slow in to_parse:
             path = Path(path_text)
             kind, value = parsed[path_text]
@@ -329,10 +336,14 @@ def print_sources(dirs: tuple[Path, ...] | list[Path]) -> None:
         print(f"  - {directory}")
 
 
-def load_rules(dirs: tuple[Path, ...] | list[Path], *, use_cache: bool = True) -> list[LocalRule]:
+def load_rules(dirs: tuple[Path, ...] | list[Path], *, use_cache: bool = True,
+               cache_dir: Path | None = None, progress: Callable[[str], None] | None = None) -> list[LocalRule]:
     """Load every rule under the directories; fail if any rule file is invalid."""
-    print_sources(dirs)
-    result = load_rule_files(dirs, use_cache=use_cache)
+    emit = progress or _LOG.info
+    emit(f"Loading rules from {len(dirs)} director{'y' if len(dirs) == 1 else 'ies'} ...")
+    for directory in dirs:
+        emit(f"  - {directory}")
+    result = load_rule_files(dirs, use_cache=use_cache, cache_dir=cache_dir, progress=progress)
     if result.failures:
         lines = [f"  {path}: {message}" for path, message in result.failures[:SHOWN_FAILURES]]
         if len(result.failures) > SHOWN_FAILURES:
@@ -341,7 +352,7 @@ def load_rules(dirs: tuple[Path, ...] | list[Path], *, use_cache: bool = True) -
             f"{len(result.failures)} rule file(s) could not be loaded; "
             "run validate.py rules for details:\n" + "\n".join(lines)
         )
-    print(describe_load(result) + "\n")
+    emit(describe_load(result) + "\n")
     return result.rules
 
 

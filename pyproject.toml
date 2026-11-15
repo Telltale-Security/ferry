@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "detection-tooling"
+dynamic = ["version"]
+description = "Manage Kibana detection rules and validate their telemetry"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["PyYAML", "requests"]
+
+[project.optional-dependencies]
+cli = ["python-dotenv", "packaging"]
+
+[project.scripts]
+detection-tooling = "detection_tooling.cli:entrypoint"
+
+[tool.setuptools.dynamic]
+version = {attr = "detection_tooling.__version__"}
+
+[tool.setuptools.packages.find]
+include = ["detection_tooling*"]
+
+[tool.setuptools.package-data]
+detection_tooling = ["py.typed"]

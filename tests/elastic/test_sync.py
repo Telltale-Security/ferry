@@ -10,6 +10,7 @@ from unittest.mock import patch
 import yaml
 
 import sync
+from tests.elastic import isolate_cli
 from detection_tooling import ToolError, config as config_module
 from detection_tooling.config import Config
 from detection_tooling.elastic import BulkResult, ImportResult
@@ -221,6 +222,7 @@ class PushCommandTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        isolate_cli(self, self.root)
         (self.root / "rules").mkdir()
         self.profile = self.root / "profile.yml"
         self.profile.write_text(yaml.safe_dump({

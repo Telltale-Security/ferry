@@ -9,8 +9,8 @@ from unittest.mock import patch
 from detection_tooling import telemetry_cache
 from detection_tooling.telemetry import TelemetryStats, validate_telemetry
 from detection_tooling.telemetry_cache import MappingCache
-from tests import test_telemetry
-from tests.test_telemetry import FakeElasticsearch
+from tests.core import test_telemetry
+from tests.core.test_telemetry import FakeElasticsearch
 
 
 class MappingCacheTests(unittest.TestCase):
@@ -18,12 +18,9 @@ class MappingCacheTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        patcher = patch.object(telemetry_cache, "CACHE_DIR", self.root)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def cache(self, **kwargs):
-        options = {"endpoint": "https://es.example", "cloud_id": None, "api_key": "secret-key", "ttl": 300}
+        options = {"endpoint": "https://es.example", "cloud_id": None, "api_key": "secret-key", "ttl": 300, "directory": self.root}
         return MappingCache(**(options | kwargs))
 
     def test_persists_mappings_but_always_searches_live_documents(self):
@@ -98,10 +95,11 @@ class MappingCacheTests(unittest.TestCase):
         self.assertIsNone(self.cache().get(("logs-*",), ["event.action"]))
         with patch.object(telemetry_cache.os, "replace", side_effect=OSError("read only")):
             output = io.StringIO()
-            with contextlib.redirect_stderr(output):
+            with self.assertLogs("detection_tooling", level="WARNING") as logs, contextlib.redirect_stderr(output):
                 checks = validate_telemetry([test_telemetry.TelemetryValidationTests.rule()], FakeElasticsearch(), mapping_cache=self.cache(refresh=True))
         self.assertEqual(checks[0].status, "available")
-        self.assertIn("WARNING: could not update", output.getvalue())
+        self.assertEqual(output.getvalue(), "")
+        self.assertIn("could not update", logs.output[0])
         self.assertEqual(list(self.root.glob(".mappings-*")), [])
 
 

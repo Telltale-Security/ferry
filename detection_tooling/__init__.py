@@ -1,7 +1,12 @@
-"""Shared code for the detection-tooling scripts."""
+"""Reusable Kibana detection-rule tooling."""
 
+__version__ = "0.1.0"
+
+import logging
 import sys
 from pathlib import Path
+
+logging.getLogger("detection_tooling").addHandler(logging.NullHandler())
 
 TOOL_ROOT = Path(__file__).resolve().parent.parent
 # One Elastic detection-rules checkout per Elastic version, external/elastic/detection-rules-<version>,

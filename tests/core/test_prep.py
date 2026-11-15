@@ -1,5 +1,6 @@
 import contextlib
 import io
+import shutil
 import sys
 import tarfile
 import tempfile
@@ -54,7 +55,7 @@ class ArchiveTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve() / "checkout"
         for name in (
-            "sync.py", "config.yml", ".env", ".env.example", ".envrc", ".git/HEAD", ".venv/bin/python",
+            "sync.py", "detection_tooling/__init__.py", "config.yml", ".env", ".env.example", ".envrc", ".git/HEAD", ".venv/bin/python",
             ".cache/rules/a.json", "changelogs/push.log", "reports/telemetry/a.txt", "dist/old.tar.gz",
             "__pycache__/sync.cpython-314.pyc", "rules/suricata/et-open/a.rules", "exceptions/host/a.yml",
             "vendor/requirements.txt", "vendor/wheels/a-1-py3-none-any.whl",
@@ -82,11 +83,22 @@ class ArchiveTests(unittest.TestCase):
         files = {name for name in self.archived(self.root / "dist") if (self.root / name).is_file()}
 
         self.assertEqual(files, {
-            "sync.py", "config.yml", ".env.example", "exceptions/host/a.yml",
+            "sync.py", "detection_tooling/__init__.py", "config.yml", ".env.example", "exceptions/host/a.yml",
             "vendor/requirements.txt", "vendor/wheels/a-1-py3-none-any.whl", "upstream.lock",
             "external/elastic/detection-rules-9.5/rules/a.toml",
             "external/elastic/detection-rules-9.5/.github/workflows/ci.yml",
         })
+
+    def test_data_only_workspace_bundles_the_installed_application_and_shims(self):
+        shutil.rmtree(self.root / "detection_tooling")
+        names = self.archived(self.root / "dist")
+        self.assertIn("detection_tooling/commands/sync.py", names)
+        self.assertIn("detection_tooling/py.typed", names)
+        self.assertIn("validate.py", names)
+        self.assertIn("prep.py", names)
+        self.assertIn("requirements.txt", names)
+        self.assertNotIn(".env", names)
+        self.assertNotIn("rules/suricata/et-open/a.rules", names)
 
     def test_archive_written_inside_the_project_is_not_added_to_itself(self):
         names = self.archived(self.root)
@@ -123,14 +135,15 @@ class MainTests(unittest.TestCase):
     def test_update_runs_first_with_the_config(self):
         calls = self.run_main("--config", "environments/acme.yml")
         self.assertEqual(calls, [(
-            "Fetching upstream rules with sync.py update", sys.executable, prep.TOOL_ROOT / "sync.py", "update",
+            "Fetching upstream rules with sync.py update", sys.executable, "-m", "detection_tooling",
+            "--workspace", prep.TOOL_ROOT, "sync", "update",
             "--config", "environments/acme.yml",
         )])
 
-    def test_updates_elastic_and_retains_its_optional_compatibility_target(self):
-        self.assertEqual(self.run_main()[0][3:], ("update",))
-        self.assertEqual(self.run_main("elastic")[0][3:], ("update",))
-        self.assertEqual(self.run_main("elastic", "--config", "acme.yml")[0][3:], ("update", "--config", "acme.yml"))
+    def test_updates_elastic_with_or_without_the_compatibility_target(self):
+        self.assertEqual(self.run_main()[0][7:], ("update",))
+        self.assertEqual(self.run_main("elastic", "--config", "acme.yml")[0][7:],
+                         ("update", "--config", "acme.yml"))
 
     def test_no_update_skips_it(self):
         self.assertEqual(self.run_main("--no-update"), [])

@@ -41,7 +41,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from . import TOOL_ROOT, ToolError
+from . import ToolError
 from .config import Config
 
 # Kibana internals that differ between instances or change on every save.
@@ -71,14 +71,14 @@ def _safe_name(value: str) -> str:
 
 
 def default_directory(config: Config) -> Path:
-    """exceptions/<Kibana host>/<space> next to the scripts."""
+    """exceptions/<Kibana host>/<space> inside the explicit workspace."""
     if config.kibana_url:
         host = urlsplit(config.kibana_url).hostname or config.kibana_url
     elif config.cloud_id:
         host = config.cloud_id.split(":", 1)[0]
     else:
         host = "kibana"
-    return TOOL_ROOT / "exceptions" / _safe_name(host) / _safe_name(config.kibana_space or "default")
+    return config.workspace.exceptions / _safe_name(host) / _safe_name(config.kibana_space or "default")
 
 
 def attached_lists(rules: dict[str, dict[str, Any]]) -> dict[ListKey, list[dict[str, str]]]:

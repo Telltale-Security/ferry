@@ -94,9 +94,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.telemetry.fallback_index_patterns, ("logs-*",))
 
     def test_upstream_commands_can_load_config_before_kibana_rule_directories_exist(self):
-        path = self.write("rule_dirs: [../missing]\nupstream:\n  suricata:\n    enabled: false\n")
+        path = self.write("rule_dirs: [../missing]\nupstream:\n  elastic:\n    version: '9.5'\n")
         config = load_config(str(path), validate_rule_dirs=False)
-        self.assertFalse(config.upstream.suricata_enabled)
+        self.assertEqual(config.upstream.elastic_version, "9.5")
         self.assertEqual(config.rule_dirs, (self.root / "missing",))
         with self.assertRaisesRegex(ToolError, "rule directories do not exist"):
             load_config(str(path))

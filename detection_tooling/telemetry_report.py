@@ -10,14 +10,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import TOOL_ROOT, ToolError
+from . import ToolError
 from .config import Config
 from .elastic import kibana_target
-from .review import CYAN, DIM, YELLOW, is_interactive, paint, show_text, supports_color
-from .telemetry import RuleTelemetryCheck, print_disabled_rule_warnings, print_report
-
-DEFAULT_REPORT_DIR = TOOL_ROOT / "reports" / "telemetry"
-
+from .review import CYAN, DIM, GREEN, RED, YELLOW, is_interactive, paint, show_text, supports_color
+from .telemetry import RuleTelemetryCheck, summarize
 
 def _enabled_checks(rules: list[dict[str, Any]], checks: list[RuleTelemetryCheck]) -> list[RuleTelemetryCheck]:
     return [check for rule, check in zip(rules, checks, strict=True) if rule.get("enabled") is not False]
@@ -103,7 +100,7 @@ def present_telemetry_report(
         timestamp_field=timestamp_field, generated_at=generated_at, extra_lines=extra_lines,
     )
     plain = render_telemetry_report(config, rules, checks, **options)
-    path = save_telemetry_report(report_dir if report_dir is not None else DEFAULT_REPORT_DIR, plain)
+    path = save_telemetry_report(report_dir if report_dir is not None else config.workspace.telemetry_reports, plain)
     try:
         if is_interactive():
             colored = render_telemetry_report(config, rules, checks, **options, color=supports_color())
@@ -113,4 +110,78 @@ def present_telemetry_report(
     finally:
         print(f"Telemetry report written to: {path}")
     enabled = _enabled_checks(rules, checks)
-    return bool(enabled) and all(check.status == "available" for check in enabled)
+    return summarize(enabled).verdict == "Yes"
+
+
+def print_report(
+    checks: list[RuleTelemetryCheck],
+    *,
+    lookback: str,
+    timestamp_field: str,
+    color: bool = False,
+) -> bool:
+    """Print a human-readable report and return whether every rule passed."""
+    summary = summarize(checks)
+    available = [check for check in checks if check.status == "available"]
+    unavailable = [check for check in checks if check.status == "unavailable"]
+    unknown = [check for check in checks if check.status == "unknown"]
+
+    print(
+        "Telemetry results: " + paint(f"{len(available)} available", GREEN, color) + ", "
+        + paint(f"{len(unavailable)} unavailable", RED, color) + ", "
+        + paint(f"{len(unknown)} unknown", YELLOW, color) + f" out of {len(checks)} enabled rules"
+    )
+    print(paint(f"Observation window: {lookback} using {timestamp_field}", CYAN, color) + "\n")
+
+    if unavailable:
+        print(paint("Unavailable:", RED, color))
+        for check in sorted(unavailable, key=lambda item: item.rule_name.lower()):
+            print(paint(f"  [{check.rule_id}] {check.rule_name}", RED, color))
+            print(f"    Indices: {', '.join(check.index_patterns)}")
+            for field in check.fields:
+                if field.status == "available":
+                    continue
+                if field.status == "missing":
+                    detail = "not mapped"
+                elif field.status == "type_mismatch":
+                    actual = ", ".join(field.actual_types)
+                    detail = f"expected {field.expected_type}, mapped as {actual}"
+                else:
+                    detail = f"mapped as {field.expected_type}, not observed recently"
+                print(paint(f"    - {field.name}: {detail}", RED, color))
+        print()
+
+    if unknown:
+        print(paint("Unknown:", YELLOW, color))
+        for check in sorted(unknown, key=lambda item: item.rule_name.lower()):
+            print(paint(f"  [{check.rule_id}] {check.rule_name}: {check.reason}", YELLOW, color))
+        print()
+
+    if unavailable:
+        print(paint("Result: NO - required telemetry is unavailable for one or more rules.", RED, color))
+    elif unknown:
+        print(paint("Result: UNKNOWN - rule metadata, index scope or telemetry checks are incomplete.", YELLOW, color))
+    else:
+        print(paint("Result: YES - required telemetry is available for every enabled rule.", GREEN, color))
+    return summary.verdict == "Yes"
+
+
+def print_disabled_rule_warnings(
+    rules: list[dict[str, Any]],
+    checks: list[RuleTelemetryCheck],
+    *,
+    color: bool = False,
+) -> int:
+    """Warn about effective disabled rules whose required telemetry is available."""
+    ready = summarize(checks, rules=rules).disabled_ready
+    if not ready:
+        return 0
+
+    print(paint(
+        "WARNING: the effective profile disables rules whose required telemetry "
+        "is available:", YELLOW, color,
+    ))
+    for check in sorted(ready, key=lambda item: item.rule_name.lower()):
+        print(paint(f"  [{check.rule_id}] {check.rule_name}", YELLOW, color))
+    print()
+    return len(ready)

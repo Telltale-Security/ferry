@@ -18,6 +18,7 @@ from detection_tooling import ELASTIC_ROOT, UPSTREAM_LOCK, ToolError, cli, upstr
 from detection_tooling import config as config_module
 from detection_tooling.config import UpstreamConfig, load_config
 from detection_tooling.upstream import publish, pull
+from detection_tooling.workspace import Workspace
 
 
 class UpstreamConfigTests(unittest.TestCase):
@@ -29,7 +30,7 @@ class UpstreamConfigTests(unittest.TestCase):
 
     def config(self, content):
         self.path.write_text("upstream:\n" + textwrap.indent(content, "  "))
-        return load_config(str(self.path)).upstream
+        return load_config(str(self.path), workspace=Workspace(self.root)).upstream
 
     def test_ignore_ssl_errors_follows_the_config_file_then_the_environment(self):
         def ignored(text, environment):
@@ -44,12 +45,12 @@ class UpstreamConfigTests(unittest.TestCase):
     def test_defaults_and_config_relative_paths(self):
         config = self.config("elastic: {}\npublish: {}\n")
         # The checkouts and the lock are fixed: one checkout per Elastic version, named after its branch.
-        self.assertEqual((config.elastic_root, config.elastic_lock), (ELASTIC_ROOT, UPSTREAM_LOCK))
+        self.assertEqual((config.elastic_root, config.elastic_lock), (self.root / "external/elastic", self.root / "upstream.lock"))
         self.assertEqual(self.config("elastic: {version: '9.5'}").elastic_directory,
-                         ELASTIC_ROOT / "detection-rules-9.5")
+                         self.root / "external/elastic/detection-rules-9.5")
         with patch.object(config_module, "DEFAULT_ELASTIC_BRANCH", "main"):
             self.assertEqual(config.elastic_branch, "main")  # no version: upstream's default branch
-            self.assertEqual(config.elastic_directory, ELASTIC_ROOT / "detection-rules-main")
+            self.assertEqual(config.elastic_directory, self.root / "external/elastic/detection-rules-main")
         self.assertEqual(config.elastic_repository, "https://github.com/elastic/detection-rules.git")
         self.assertEqual(self.config("elastic:\n  repository: ../mirror/detection-rules.git\n").elastic_repository,
                          str((self.root.parent / "mirror/detection-rules.git").resolve()))
@@ -188,6 +189,13 @@ class RemoteAccessTests(unittest.TestCase):
     TOKEN = "ghp_exampleTokenValue1234567890"
     URL = "https://git.example.test/org/rules.git"
 
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        # Real Git URL-match probes must not inherit the checkout's local
+        # HTTP settings, including a developer's unrelated TLS preference.
+        self.git_directory = directory.name
+
     def config(self, repository=URL, **settings):
         return UpstreamConfig(repository=repository, **settings)
 
@@ -248,7 +256,7 @@ class RemoteAccessTests(unittest.TestCase):
 
         def header_for(url):
             result = subprocess.run(["git", "config", "--get-urlmatch", "http.extraHeader", url],
-                                    env=environment, capture_output=True, text=True)
+                                    env=environment, cwd=self.git_directory, capture_output=True, text=True)
             return result.stdout.strip() if result.returncode == 0 else None
 
         expected = access.env["GIT_CONFIG_VALUE_0"]
@@ -291,7 +299,7 @@ class RemoteAccessTests(unittest.TestCase):
 
         def verify_for(url):
             result = subprocess.run(["git", "config", "--get-urlmatch", "http.sslVerify", url],
-                                    env=environment, capture_output=True, text=True)
+                                    env=environment, cwd=self.git_directory, capture_output=True, text=True)
             return result.stdout.strip() if result.returncode == 0 else None
 
         self.assertEqual(verify_for(self.URL), "false")
@@ -407,7 +415,9 @@ class GitWorkflowTests(unittest.TestCase):
                                     (config_module, "ELASTIC_ROOT", self.elastic_root),
                                     (config_module, "UPSTREAM_LOCK", self.lock),
                                     (config_module, "DEFAULT_ELASTIC_BRANCH", "main"),
-                                    (cli, "use_elastic_library", lambda checkout: None)):
+                                    (cli, "use_elastic_library", lambda checkout: None),
+                                    (cli, "workspace_for", lambda args: Workspace(self.tooling)),
+                                    (sync, "workspace_for", lambda args: Workspace(self.tooling))):
             patcher = patch.object(module, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)

@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from detection_tooling import ToolError, rules
-from tests import ELASTIC_CHECKOUT
+from tests.elastic import ELASTIC_CHECKOUT
 from detection_tooling.rules import load_rule_files, load_rules
 
 SOURCES = ELASTIC_CHECKOUT / "rules"
@@ -47,7 +47,7 @@ class LoaderTestCase(unittest.TestCase):
 
     def load(self, **options):
         with contextlib.redirect_stdout(io.StringIO()):
-            return load_rule_files([self.rules_dir], **options)
+            return load_rule_files([self.rules_dir], cache_dir=self.root / "cache", progress=print, **options)
 
 
 class CacheTests(LoaderTestCase):
@@ -106,9 +106,9 @@ class CacheTests(LoaderTestCase):
         shutil.rmtree(cache)
         cache.write_text("a file blocks the cache directory", encoding="utf-8")
         stderr = io.StringIO()
-        with contextlib.redirect_stderr(stderr):
+        with self.assertLogs("detection_tooling", level="WARNING") as logged:
             self.assertEqual(len(self.load().rules), 1)
-        self.assertIn("could not update the rule cache", stderr.getvalue())
+        self.assertIn("could not update the rule cache", "\n".join(logged.output))
 
 
 class FailureTests(LoaderTestCase):
@@ -150,7 +150,7 @@ class FailureTests(LoaderTestCase):
         self.assertEqual(len(result.rules), 1)
         failures = {path.name: message for path, message in result.failures}
         self.assertIn("collides with", failures["same_id.toml"])
-        self.assertIn("rule name", failures["same_name.toml"])
+        self.assertIn("rule name", failures["same_name.toml"].lower())
 
     def test_load_rules_raises_with_a_short_list(self):
         for index in range(12):
@@ -178,7 +178,7 @@ class ParallelTests(LoaderTestCase):
             patch.object(rules, "worker_count", return_value=2),
             contextlib.redirect_stdout(output),
         ):
-            parallel = load_rule_files([self.rules_dir], use_cache=False)
+            parallel = load_rule_files([self.rules_dir], use_cache=False, progress=print)
 
         self.assertIn("Parsing 4 rule files with 2 workers", output.getvalue())
         self.assertEqual(parallel.rules, serial.rules)

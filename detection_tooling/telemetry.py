@@ -4,13 +4,12 @@ from __future__ import annotations
 
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import time
 from typing import Any, Iterable
 
 from .telemetry_cache import MappingCache
-from .review import CYAN, GREEN, RED, YELLOW, paint
 
 
 @dataclass
@@ -24,6 +23,9 @@ class TelemetryStats:
     mapping_seconds: float = 0.0
     search_seconds: float = 0.0
 
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
 
 @dataclass(frozen=True)
 class FieldTelemetryCheck:
@@ -34,6 +36,9 @@ class FieldTelemetryCheck:
     actual_types: tuple[str, ...]
     document_count: int | None
     status: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "actual_types": list(self.actual_types)}
 
 
 @dataclass(frozen=True)
@@ -46,6 +51,10 @@ class RuleTelemetryCheck:
     status: str
     fields: tuple[FieldTelemetryCheck, ...] = ()
     reason: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "index_patterns": list(self.index_patterns),
+                "fields": [field.to_dict() for field in self.fields]}
 
 
 def _response_body(response: Any) -> dict[str, Any]:
@@ -141,8 +150,14 @@ def _mapped_types(
 
 def _ensure_complete(body: dict[str, Any], *, search: bool = False) -> None:
     """Incomplete observations must never be reported as missing telemetry."""
-    if body.get("error") or body.get("status", 200) >= 400:
-        raise RuntimeError(f"Elasticsearch request failed: {body.get('error') or body.get('status')}")
+    status = body.get("status", 200)
+    if type(status) is not int or not 100 <= status <= 599:
+        raise RuntimeError("Elasticsearch returned a malformed response status")
+    if body.get("error") or status >= 400:
+        # Multi-search can return HTTP 200 with a failed item. Its error body
+        # is server-controlled and may echo credentials or query content.
+        suffix = f" (HTTP {status})" if status >= 400 else ""
+        raise RuntimeError("Elasticsearch request failed" + suffix)
     if body.get("failures") or body.get("failed_indices"):
         raise RuntimeError("Elasticsearch returned incomplete field capabilities")
     if body.get("timed_out") or body.get("terminated_early"):
@@ -388,78 +403,44 @@ def validate_telemetry(
     return [result for result in results if result is not None]
 
 
-def print_report(
-    checks: list[RuleTelemetryCheck],
-    *,
-    lookback: str,
-    timestamp_field: str,
-    color: bool = False,
-) -> bool:
-    """Print a human-readable report and return whether every rule passed."""
-    available = [check for check in checks if check.status == "available"]
-    unavailable = [check for check in checks if check.status == "unavailable"]
-    unknown = [check for check in checks if check.status == "unknown"]
+@dataclass(frozen=True)
+class TelemetrySettings:
+    lookback: str = "24h"
+    timestamp_field: str = "@timestamp"
+    fallback_index_patterns: tuple[str, ...] = ()
+    workers: int = 4
+    msearch_batch_size: int = 20
+    enabled_only: bool = False
 
-    print(
-        "Telemetry results: " + paint(f"{len(available)} available", GREEN, color) + ", "
-        + paint(f"{len(unavailable)} unavailable", RED, color) + ", "
-        + paint(f"{len(unknown)} unknown", YELLOW, color) + f" out of {len(checks)} enabled rules"
-    )
-    print(paint(f"Observation window: {lookback} using {timestamp_field}", CYAN, color) + "\n")
-
-    if unavailable:
-        print(paint("Unavailable:", RED, color))
-        for check in sorted(unavailable, key=lambda item: item.rule_name.lower()):
-            print(paint(f"  [{check.rule_id}] {check.rule_name}", RED, color))
-            print(f"    Indices: {', '.join(check.index_patterns)}")
-            for field in check.fields:
-                if field.status == "available":
-                    continue
-                if field.status == "missing":
-                    detail = "not mapped"
-                elif field.status == "type_mismatch":
-                    actual = ", ".join(field.actual_types)
-                    detail = f"expected {field.expected_type}, mapped as {actual}"
-                else:
-                    detail = f"mapped as {field.expected_type}, not observed recently"
-                print(paint(f"    - {field.name}: {detail}", RED, color))
-        print()
-
-    if unknown:
-        print(paint("Unknown:", YELLOW, color))
-        for check in sorted(unknown, key=lambda item: item.rule_name.lower()):
-            print(paint(f"  [{check.rule_id}] {check.rule_name}: {check.reason}", YELLOW, color))
-        print()
-
-    if unavailable:
-        print(paint("Result: NO - required telemetry is unavailable for one or more rules.", RED, color))
-    elif unknown:
-        print(paint("Result: UNKNOWN - rule metadata, index scope or telemetry checks are incomplete.", YELLOW, color))
-    else:
-        print(paint("Result: YES - required telemetry is available for every enabled rule.", GREEN, color))
-    return not unavailable and not unknown
+    def validation_options(self) -> dict[str, Any]:
+        return {"lookback": self.lookback, "timestamp_field": self.timestamp_field,
+                "fallback_index_patterns": self.fallback_index_patterns,
+                "workers": self.workers, "msearch_batch_size": self.msearch_batch_size}
 
 
-def print_disabled_rule_warnings(
-    rules: list[dict[str, Any]],
-    checks: list[RuleTelemetryCheck],
-    *,
-    color: bool = False,
-) -> int:
-    """Warn about effective disabled rules whose required telemetry is available."""
-    ready = [
-        check
-        for rule, check in zip(rules, checks, strict=True)
-        if rule.get("enabled") is False and check.status == "available"
-    ]
-    if not ready:
-        return 0
+@dataclass(frozen=True)
+class TelemetrySummary:
+    verdict: str
+    available: int
+    unavailable: int
+    unknown: int
+    total: int
+    disabled_ready: tuple[RuleTelemetryCheck, ...] = ()
 
-    print(paint(
-        "WARNING: the effective profile disables rules whose required telemetry "
-        "is available:", YELLOW, color,
-    ))
-    for check in sorted(ready, key=lambda item: item.rule_name.lower()):
-        print(paint(f"  [{check.rule_id}] {check.rule_name}", YELLOW, color))
-    print()
-    return len(ready)
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "disabled_ready": [check.to_dict() for check in self.disabled_ready]}
+
+
+def summarize(checks: Iterable[RuleTelemetryCheck], *, rules: Iterable[dict[str, Any]] | None = None) -> TelemetrySummary:
+    """Summarize enabled-rule readiness and optionally report disabled-but-ready rules."""
+    checks = list(checks)
+    ready = ()
+    if rules is not None:
+        pairs = list(zip(rules, checks, strict=True))
+        ready = tuple(check for rule, check in pairs if rule.get("enabled") is False and check.status == "available")
+        checks = [check for rule, check in pairs if rule.get("enabled") is not False]
+    available = sum(check.status == "available" for check in checks)
+    unavailable = sum(check.status == "unavailable" for check in checks)
+    unknown = len(checks) - available - unavailable
+    verdict = "No" if unavailable else "Unknown" if unknown or not checks else "Yes"
+    return TelemetrySummary(verdict, available, unavailable, unknown, len(checks), ready)

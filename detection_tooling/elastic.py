@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Iterator, Sequence
 
@@ -13,6 +15,7 @@ from .config import Config
 BATCH_SIZE = 100
 # Larger pages make reading every rule faster (5.8s -> 3.5s for 2,165 rules).
 FIND_PAGE_SIZE = 1000
+logger = logging.getLogger("detection_tooling")
 
 
 def _chunks(items: Sequence[Any], size: int = BATCH_SIZE) -> Iterator[Sequence[Any]]:
@@ -210,14 +213,21 @@ class ImportResult:
     errors: list[str] = field(default_factory=list)
 
 
-def import_rules(kibana: Any, payloads: list[dict[str, Any]]) -> ImportResult:
+def import_rules(kibana: Any, payloads: list[dict[str, Any]], *,
+                 progress: Callable[..., None] | None = None) -> ImportResult:
     """Create or overwrite rules by rule_id. Import never deletes rules."""
     from kibana import Kibana, RuleResource
+
+    def report(message: str, **options: Any) -> None:
+        if progress is not None:
+            progress(message, **options)
+        else:
+            logger.info(message)
 
     result = ImportResult()
     batches = list(_chunks(payloads))
     for number, batch in enumerate(batches, start=1):
-        print(f"  Import batch {number}/{len(batches)} ({len(batch)} rules) ...", end=" ", flush=True)
+        report(f"  Import batch {number}/{len(batches)} ({len(batch)} rules) ...", end=" ", flush=True)
         headers, raw_data = Kibana.ndjson_file_data_prep(list(batch), "import.ndjson")
         try:
             with kibana:
@@ -228,7 +238,7 @@ def import_rules(kibana: Any, payloads: list[dict[str, Any]]) -> ImportResult:
                     raw_data=raw_data,
                 ) or {}
         except Exception as exc:
-            print("failed")
+            report("failed")
             result.errors.extend(f"[{rule['rule_id']}] import request failed: {exc}" for rule in batch)
             continue
         failed: set[str] = set()
@@ -239,7 +249,7 @@ def import_rules(kibana: Any, payloads: list[dict[str, Any]]) -> ImportResult:
             result.errors.append(f"[{rule_id}] ({details.get('status_code', '?')}) {details.get('message', error)}")
         imported = [rule["rule_id"] for rule in batch if rule["rule_id"] not in failed]
         result.imported.extend(imported)
-        print(f"{len(imported)} ok, {len(batch) - len(imported)} failed")
+        report(f"{len(imported)} ok, {len(batch) - len(imported)} failed")
     return result
 
 

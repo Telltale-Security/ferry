@@ -9,3 +9,4 @@
 packaging
 python-dotenv
 PyYAML
+requests

@@ -12,8 +12,10 @@ import yaml
 from kibana import Kibana
 
 import sync
+from tests.elastic import isolate_cli
 from detection_tooling import TOOL_ROOT, ToolError, config as config_module, elastic, exceptions
 from detection_tooling.config import Config, load_config
+from detection_tooling.workspace import Workspace
 from detection_tooling.elastic import BulkResult, ImportResult
 from detection_tooling.rules import LocalRule, comparable
 
@@ -195,6 +197,7 @@ class SyncTestCase(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
+        isolate_cli(self, self.root)
         self.directory = self.root / "exceptions"
         self.kibana = FakeKibana()
 
@@ -567,11 +570,11 @@ class RenderTests(unittest.TestCase):
 
     def test_default_directory_is_per_kibana_host_and_space(self):
         self.assertEqual(
-            exceptions.default_directory(Config(kibana_url="https://security.example.test:5601")),
+            exceptions.default_directory(Config(workspace=Workspace(TOOL_ROOT), kibana_url="https://security.example.test:5601")),
             TOOL_ROOT / "exceptions" / "security.example.test" / "default",
         )
         self.assertEqual(
-            exceptions.default_directory(Config(cloud_id="acme-prod:ZXhhbXBsZQ==", kibana_space="SOC team")),
+            exceptions.default_directory(Config(workspace=Workspace(TOOL_ROOT), cloud_id="acme-prod:ZXhhbXBsZQ==", kibana_space="SOC team")),
             TOOL_ROOT / "exceptions" / "acme-prod" / "SOC_team",
         )
 

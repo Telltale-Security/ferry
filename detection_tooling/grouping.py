@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Any
 
-from .profiles import apply_profile
+from .profiles import apply_profile, profile_enabled_states, profile_tracked_states
 
 # Families in the order a reader would scope a policy. Earlier families win
 # ties between tags that select the same rules, e.g. OS: Linux over
@@ -52,6 +52,9 @@ DEFAULT_COST = ENTRY_COST + TAG_COST
 # Each weight is tried; 1000 effectively accepts only uniform categories.
 PURITY_WEIGHTS = (1, 2, 4)
 PEEL_PURITY_WEIGHTS = (2, 4, 8, 1000)
+# Bound the search for unusually tag-rich inventories.
+MAX_TAGS = 600
+MAX_CATEGORIES = 10_000
 
 
 def _family(tag: str) -> str:
@@ -134,6 +137,11 @@ def _categories(rule_ids: list[str], rule_tags: dict[str, frozenset[str]]) -> li
             if _usable(tag):
                 tag_members[tag] = tag_members.get(tag, 0) | (1 << index)
     tags = sorted((tag for tag, members in tag_members.items() if members.bit_count() >= 2), key=_tag_key)
+    if len(tags) > MAX_TAGS:
+        # Unusually tag-rich inventories: only the most populous tags can pay
+        # for an entry anyway, and pair search cost grows with their square.
+        busiest = sorted(tags, key=lambda tag: (-tag_members[tag].bit_count(), _tag_key(tag)))
+        tags = sorted(busiest[:MAX_TAGS], key=_tag_key)
 
     # Equivalent selectors keep the simplest, best-ranked form.
     best: dict[int, Category] = {}
@@ -153,8 +161,17 @@ def _categories(rule_ids: list[str], rule_tags: dict[str, frozenset[str]]) -> li
             members = scope_members & tag_members[tag]
             if members.bit_count() >= 2 and members not in (scope_members, tag_members[tag]):
                 offer(Category((scope,), (tag,), members))
-    return sorted(best.values(), key=lambda category: category.order)
-
+    categories = list(best.values())
+    if len(categories) > MAX_CATEGORIES:
+        # The search weighs every candidate in every round; keep the broadest
+        # pairs, which are the ones that can explain many rules at once.
+        singles = [category for category in categories if not category.scope]
+        pairs = sorted(
+            (category for category in categories if category.scope),
+            key=lambda category: (-category.members.bit_count(), category.order),
+        )
+        categories = singles + pairs[:max(0, MAX_CATEGORIES - len(singles))]
+    return sorted(categories, key=lambda category: category.order)
 
 class _Search:
     """Rule states as bitmasks, where bit ``i`` is ``rule_ids[i]``."""
@@ -298,7 +315,9 @@ class _Search:
         default = min(defaults, key=lambda option: self.cost(option, entries))
         return default, entries
 
-    def prune(self, default: bool | None, entries: list[Entry]) -> tuple[bool | None, list[Entry]]:
+    def prune(
+        self, default: bool | None, entries: list[Entry], *, allow_no_default: bool = True,
+    ) -> tuple[bool | None, list[Entry]]:
         """Drop entries, including the default, that later entries made redundant."""
         cost = self.cost(default, entries)
         changed = True
@@ -309,7 +328,7 @@ class _Search:
                 trial_cost = self.cost(default, trial)
                 if trial_cost <= cost:
                     entries, cost, changed = trial, trial_cost, True
-            if default is not None and self.cost(None, entries) <= cost:
+            if allow_no_default and default is not None and self.cost(None, entries) <= cost:
                 default, cost, changed = None, self.cost(None, entries), True
         return default, entries
 
@@ -373,6 +392,29 @@ def group_rule_states(
     protected_states: dict[str, bool],
     initial_states: dict[str, bool] | None = None,
     allow_default: bool = True,
+    *,
+    defaults: tuple[bool | None, ...] | None = None,
+    use_tags: bool = True,
+    deny_by_default: bool = False,
+) -> tuple[bool | None, list[dict], dict[str, bool]]:
+    """Summarize states with the legacy tuple API and default-choice policy."""
+    return _group_rule_states(
+        rule_tags, captured_states, protected_states, initial_states, allow_default,
+        defaults=defaults, use_tags=use_tags, deny_by_default=deny_by_default,
+    )
+
+
+def _group_rule_states(
+    rule_tags: dict[str, frozenset[str]],
+    captured_states: dict[str, bool],
+    protected_states: dict[str, bool],
+    initial_states: dict[str, bool] | None = None,
+    allow_default: bool = True,
+    *,
+    defaults: tuple[bool | None, ...] | None = None,
+    use_tags: bool = True,
+    deny_by_default: bool = False,
+    prune_redundant_default: bool = False,
 ) -> tuple[bool | None, list[dict], dict[str, bool]]:
     """Summarize a snapshot without changing any known rule's state.
 
@@ -384,16 +426,27 @@ def group_rule_states(
     category matches may only affect them if an exception restores that state.
     Initial states record assignments made by existing base-profile matches;
     those matches run after the default, so it never changes these rules.
+
+    ``defaults`` limits the default states the search can choose. Omitting it
+    preserves ``allow_default`` behavior. ``use_tags=False`` uses only defaults
+    and per-rule exceptions. ``deny_by_default`` requires a disabled default
+    when generating a default is allowed, including for an empty inventory.
     """
+    if defaults is None:
+        defaults = (None, False, True) if allow_default else (None,)
+    if not defaults or any(option is not None and not isinstance(option, bool) for option in defaults):
+        raise ValueError("defaults must contain at least one of None, False or True")
+    if not allow_default:
+        defaults = (None,)
+    elif deny_by_default:
+        defaults = (False,)
     desired = {**protected_states, **captured_states}
     if not desired:
-        return None, [], {}
+        return (None if None in defaults else defaults[0]), [], {}
     rule_ids = sorted(desired)
     initial_states = initial_states or {}
     search = _Search(rule_ids, desired, {**initial_states, **protected_states}, set(initial_states))
-    categories = _categories(rule_ids, rule_tags)
-
-    defaults = (None, False, True) if allow_default else (None,)
+    categories = _categories(rule_ids, rule_tags) if use_tags else []
     attempts = [
         (default, search.greedy(categories, default, purity))
         for default in defaults
@@ -401,7 +454,12 @@ def group_rule_states(
     ] + [search.peel(categories, purity, defaults) for purity in PEEL_PURITY_WEIGHTS]
     best = None
     for default, entries in attempts:
-        default, entries = search.prune(default, entries)
+        # The result API mirrors the port: prune redundant defaults before
+        # calculating explicit exceptions, then restore its future-rule default.
+        # Legacy callers retain their established default-choice behavior.
+        default, entries = search.prune(
+            default, entries, allow_no_default=prune_redundant_default or None in defaults,
+        )
         entries = search.merge(default, entries)
         cost = search.cost(default, entries)
         # Ties keep the earliest attempt: no default, then the most
@@ -418,6 +476,8 @@ def group_rule_states(
         for index, rule_id in enumerate(rule_ids)
         if errors & (1 << index)
     }
+    if default is None and deny_by_default and allow_default:
+        default = False
     return default, matches, exceptions
 
 
@@ -425,6 +485,10 @@ def group_profile(
     data: dict[str, Any],
     catalog: dict[str, dict[str, Any]],
     captured_states: dict[str, bool],
+    *,
+    use_tags: bool = True,
+    default_choices: tuple[bool | None, ...] = (None, False, True),
+    deny_by_default: bool = False,
 ) -> tuple[dict[str, Any], bool | None, list[dict[str, Any]], int]:
     """Replace captured enablement overrides with equivalent tag categories.
 
@@ -432,6 +496,10 @@ def group_profile(
     Returns the grouped profile, the generated default state (or None), the
     generated match entries, and the number of individual enabled overrides
     that remain. Raises ValueError if grouping would change any rule.
+
+    The optional grouping controls preserve the historical CLI behavior by
+    default. Use ``group_profile_result`` to group a complete state snapshot
+    with a disabled default for future rules.
     """
     rule_ids = list(catalog)
     expected = copy.deepcopy(list(catalog.values()))
@@ -440,6 +508,10 @@ def group_profile(
         rule_id: rule.get("enabled") is not False
         for rule_id, rule in zip(rule_ids, expected, strict=True)
     }
+
+    if not use_tags:
+        data = copy.deepcopy(data)
+        _drop_enablement(data)
 
     # Generated matches run after the base defaults and matches but before
     # per-rule tuning. Use the tags visible at precisely that point, including
@@ -467,6 +539,9 @@ def group_profile(
         },
         # An existing default is preserved like the base match entries.
         allow_default="enabled" not in base_defaults,
+        defaults=default_choices,
+        use_tags=use_tags,
+        deny_by_default=deny_by_default,
     )
 
     grouped = copy.deepcopy(data)
@@ -495,6 +570,151 @@ def group_profile(
             raise ValueError(f"grouping changed effective rule {rule_id}; no profile was written")
     exception_count = sum(isinstance(overrides.get("enabled"), bool) for overrides in grouped["rules"].values())
     return grouped, default, matches, exception_count
+
+
+# A leading deny-all clause is equivalent to a disabled default.
+_DENY_ALL = {"where": {"tags_contain_all": []}, "set": {"enabled": False}}
+
+
+def _drop_enablement(data: dict[str, Any]) -> None:
+    """Remove enabled settings from defaults and match entries, keeping tuning.
+
+    Matching looks only at tags, type, severity and risk score, so dropping an
+    `enabled` setting never changes which later entries apply.
+    """
+    defaults = {key: value for key, value in (data.get("defaults") or {}).items() if key != "enabled"}
+    if defaults:
+        data["defaults"] = defaults
+    else:
+        data.pop("defaults", None)
+    kept = []
+    for entry in data.get("match") or []:
+        rest = {key: value for key, value in entry["set"].items() if key != "enabled"}
+        if rest:
+            kept.append({"where": entry["where"], "set": rest})
+    if kept:
+        data["match"] = kept
+    else:
+        data.pop("match", None)
+
+
+@dataclass(frozen=True)
+class GroupedProfile:
+    """A regrouped profile and what the grouping generated."""
+
+    payload: dict[str, Any]
+    default: bool | None
+    policies: tuple[dict[str, Any], ...]
+    exceptions: int
+
+
+def group_profile_result(
+    profile: dict[str, Any],
+    payloads: list[dict[str, Any]],
+    desired: dict[str, bool],
+    *,
+    use_tags: bool = True,
+    default_choices: tuple[bool | None, ...] = (None, False),
+    deny_by_default: bool = True,
+) -> GroupedProfile:
+    """Rewrite ``profile`` so it enables exactly the ``desired`` rules.
+
+    ``payloads`` are API-shaped rules (unique ``rule_id``) and ``desired`` maps
+    each of their IDs to the state the grouped profile must reproduce. Existing
+    ``defaults``, ``match`` entries and non-enablement tuning are kept; the
+    generated entries are appended after the existing matches and before the
+    per-rule exceptions. Raises ValueError if the result would change any
+    rule's effective state, so a caller never saves a profile that drifted.
+
+    The search never leans on a rule's source state, so every known rule is
+    already covered by a default, a category or an exception.
+    ``deny_by_default`` searches with a disabled default (unless the profile
+    sets one of its own) and always writes it, so rules that appear later start
+    disabled instead of taking whatever their source file says. Otherwise the
+    search may pick any of ``default_choices``.
+    """
+    data = copy.deepcopy(profile)
+    if not use_tags:
+        # Listing rules by ID replaces earlier category entries rather than
+        # sitting on top of them; the exceptions below restore every state.
+        _drop_enablement(data)
+    matches = data.get("match") or []
+    if matches and matches[0] == _DENY_ALL:
+        # The leading deny-all clause becomes `defaults.enabled: false`, so the
+        # search sees the base state it really is.
+        data["defaults"] = {**(data.get("defaults") or {}), "enabled": False}
+        data["match"] = matches[1:]
+        if not data["match"]:
+            del data["match"]
+    rule_ids = [payload["rule_id"] for payload in payloads]
+    if len(set(rule_ids)) != len(rule_ids):
+        raise ValueError("every rule must have a unique rule_id to be grouped")
+    unknown = [rule_id for rule_id in rule_ids if rule_id not in desired]
+    if unknown:
+        raise ValueError(f"no desired state for rule {unknown[0]}")
+
+    # Generated matches run after the base defaults and matches but before
+    # per-rule tuning, so they see the tags and assignments from exactly that
+    # point, including tags_append edits. A generated default runs before the
+    # base matches, so it only reaches rules they leave unassigned.
+    base_defaults = data.get("defaults") or {}
+    staged = profile_tracked_states(
+        [{key: value for key, value in payload.items() if key != "enabled"} for payload in payloads],
+        {"defaults": base_defaults, "match": data.get("match")},
+        per_rule=False,
+    )
+    rule_tags = {
+        rule_id: frozenset(tag for tag in row["tags"] if isinstance(tag, str))
+        if isinstance(row.get("tags"), list) else frozenset()
+        for rule_id, row in zip(rule_ids, staged, strict=True)
+    }
+    initial_states = {
+        rule_id: row["enabled"]
+        for rule_id, row in zip(rule_ids, staged, strict=True)
+        if isinstance(row.get("enabled"), bool)
+    }
+    if "enabled" in base_defaults:
+        # An existing default is preserved like the base match entries.
+        choices: tuple[bool | None, ...] = (None,)
+    else:
+        choices = (False,) if deny_by_default else default_choices
+    default, generated, exceptions = _group_rule_states(
+        rule_tags,
+        {rule_id: desired[rule_id] for rule_id in rule_ids},
+        {},
+        initial_states,
+        defaults=choices,
+        use_tags=use_tags,
+        prune_redundant_default=True,
+    )
+
+    if default is None and choices == (False,):
+        # Pruning dropped a default nothing needed; still write it for the
+        # sake of rules that appear later.
+        default = False
+    overrides = data.get("rules") or {}
+    for rule_id in rule_ids:
+        if "enabled" in overrides.get(rule_id, {}):
+            del overrides[rule_id]["enabled"]
+            if not overrides[rule_id]:
+                del overrides[rule_id]
+    for rule_id, enabled in exceptions.items():
+        overrides.setdefault(rule_id, {})["enabled"] = enabled
+    data["rules"] = dict(sorted(overrides.items()))
+    if default is not None:
+        data["defaults"] = {**base_defaults, "enabled": default}
+    if generated:
+        data["match"] = (data.get("match") or []) + generated
+    # Write the policy from broad to specific: defaults, matches, exceptions.
+    order = {"defaults": 1, "match": 2, "rules": 3}
+    data = {key: data[key] for key in sorted(data, key=lambda key: order.get(key, 0))}
+
+    actual = profile_enabled_states(payloads, data)
+    for rule_id, enabled in zip(rule_ids, actual, strict=True):
+        if enabled != desired[rule_id]:
+            raise ValueError(f"grouping would change the effective state of rule {rule_id}")
+    overridden = sum(isinstance(row.get("enabled"), bool) for row in data["rules"].values())
+    return GroupedProfile(data, default, tuple(generated), overridden)
 
 
 def describe_where(where: dict) -> str:

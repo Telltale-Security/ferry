@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from . import ELASTIC_ROOT, TOOL_ROOT, UPSTREAM_LOCK, ToolError
+from .workspace import Workspace
 
 DEFAULT_CONFIG = TOOL_ROOT / "config.yml"
 ELASTIC_REPOSITORY = "https://github.com/elastic/detection-rules.git"
@@ -59,10 +60,11 @@ class Telemetry:
 
 @dataclass(frozen=True)
 class UpstreamConfig:
+    workspace: Workspace | None = None
     # Fixed locations rather than settings: one checkout per Elastic version under elastic_root, whose
     # commits upstream.lock pins. The scripts load the Elastic library from the config's checkout.
-    elastic_root: Path = ELASTIC_ROOT
-    elastic_lock: Path = UPSTREAM_LOCK
+    elastic_root: Path = field(default_factory=lambda: Path.cwd() / "external" / "elastic")
+    elastic_lock: Path = field(default_factory=lambda: Path.cwd() / "upstream.lock")
     elastic_repository: str = ELASTIC_REPOSITORY
     elastic_version: str | None = None  # Elastic Stack version, e.g. "9.5"; None follows upstream's default branch
     repository: str | None = None
@@ -96,6 +98,7 @@ class UpstreamConfig:
 
 @dataclass(frozen=True)
 class Config:
+    workspace: Workspace = field(default_factory=lambda: Workspace(Path.cwd()))
     path: Path | None = None
     rule_dirs: tuple[Path, ...] = ()
     pull_directory: Path | None = None
@@ -235,8 +238,6 @@ def _upstream_config(data: dict[str, Any], base: Path, where: str) -> UpstreamCo
         raise ToolError(f"{where}upstream.elastic.repository must use HTTPS, SSH or a local path, not "
                         f"{urlsplit(elastic_repository).scheme}://")
     config = UpstreamConfig(
-        elastic_root=ELASTIC_ROOT,
-        elastic_lock=UPSTREAM_LOCK,
         elastic_repository=elastic_repository,
         elastic_version=version.strip() if version is not None else None,
         repository=repository("publish"),
@@ -255,22 +256,27 @@ def load_config(
     rule_dirs: list[str] | None = None,
     profile: str | None = None,
     validate_rule_dirs: bool = True,
+    workspace: Workspace | None = None,
 ) -> Config:
     """Build the effective config from the file, the environment and CLI paths.
 
-    An explicit config path must exist. Without one, config.yml next to the
-    scripts is used when present. CLI paths are relative to the working
+    An explicit config path must exist. Without one, config.yml in the explicit
+    workspace (or current directory for library callers) is used when present. CLI paths are relative to the working
     directory and replace the file's values. Upstream-only commands skip
     rule-directory existence checks because they do not load Kibana rules.
     In rule directories, {elastic} stands for the checkout of the config's
     Elastic version.
     """
+    effective_workspace = workspace or Workspace(Path.cwd())
     if config_path:
         path: Path | None = _resolve(config_path, Path.cwd())
         if not path.is_file():
             raise ToolError(f"config file not found: {path}")
     else:
-        path = DEFAULT_CONFIG if DEFAULT_CONFIG.is_file() else None
+        # DEFAULT_CONFIG remains a compatibility hook; normal defaults belong to the explicit workspace.
+        default = (DEFAULT_CONFIG if workspace is None and DEFAULT_CONFIG != TOOL_ROOT / "config.yml"
+                   else effective_workspace.config)
+        path = default if default.is_file() else None
     data = _read_file(path) if path else {}
     base = path.parent if path else Path.cwd()
     where = f"{path}: " if path else ""
@@ -281,7 +287,8 @@ def load_config(
     elif not isinstance(ignore_ssl, bool):
         raise ToolError(f"{where}ignore_ssl_errors must be true or false")
     upstream = replace(_upstream_config(data, base, where), ignore_ssl_errors=ignore_ssl,
-                       config_argument=config_path or None)
+                       config_argument=config_path or None, workspace=effective_workspace,
+                       elastic_root=effective_workspace.elastic_root, elastic_lock=effective_workspace.upstream_lock)
 
     configured_dirs = data.get("rule_dirs") or []
     if not isinstance(configured_dirs, list) or not all(
@@ -336,6 +343,7 @@ def load_config(
         return os.environ.get(name, "").strip() or None
 
     config = Config(
+        workspace=effective_workspace,
         path=path,
         rule_dirs=tuple(dirs),
         pull_directory=_resolve(pull_directory, base) if pull_directory else None,

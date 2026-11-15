@@ -8,15 +8,17 @@ import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import requests
 import yaml
-from kibana import Kibana, RuleResource
 
 import build_profile
-from detection_tooling import ToolError, config as config_module
-from tests import ELASTIC_CHECKOUT
+from detection_tooling import ToolError, cli, config as config_module
+from detection_tooling.client import KibanaClient
+from detection_tooling.connection import ElasticConnection
+from detection_tooling.workspace import Workspace
+from tests.elastic import ELASTIC_CHECKOUT
 from detection_tooling.profiles import ProfileError, apply_profile, load_profile
 from detection_tooling.rules import LocalRule
 
@@ -27,7 +29,9 @@ class BuildProfileCommandTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve()
         self.output = self.root / "profiles" / "customer.yml"
-        self.kibana = Kibana(kibana_url="https://kibana.example", api_key="test-key")
+        self.session = Mock()
+        self.kibana = KibanaClient(ElasticConnection(kibana_url="https://kibana.example", api_key="test-key"),
+                                    session=self.session)
         self.remote_rules = [
             {"id": "object-1", "rule_id": "one", "enabled": True},
             {"id": "object-2", "rule_id": "two", "enabled": False, "immutable": True},
@@ -38,6 +42,11 @@ class BuildProfileCommandTests(unittest.TestCase):
             "KIBANA_SPACE": "customer",
         }
         self.stdout = io.StringIO()
+        for name, value in (("workspace_for", Workspace(self.root)), ("ensure_checkout", ELASTIC_CHECKOUT),
+                            ("check_requirements", None), ("use_elastic_library", None)):
+            patcher = patch.object(cli, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         patcher = patch.object(config_module, "DEFAULT_CONFIG", self.root / "absent.yml")
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -52,10 +61,10 @@ class BuildProfileCommandTests(unittest.TestCase):
             )
             for rule in local_rules
         ]
+        self.session.request.return_value = Mock(status_code=200, json=lambda: {"data": response_rules, "total": len(response_rules)})
         with (
             patch.dict(os.environ, self.environment, clear=True),
-            patch("detection_rules.misc.get_kibana_client", return_value=self.kibana) as client_factory,
-            patch.object(RuleResource, "find", return_value=iter(response_rules)),
+            patch.object(build_profile, "kibana_client", return_value=self.kibana) as client_factory,
             patch.object(build_profile, "load_rules", return_value=loaded) as load_rules,
             contextlib.redirect_stdout(self.stdout),
         ):
@@ -76,10 +85,9 @@ class BuildProfileCommandTests(unittest.TestCase):
             "name": "customer",
             "rules": {"one": {"enabled": True}, "two": {"enabled": False}},
         })
-        factory.assert_called_once_with(
-            api_key="test-key", cloud_id=None, kibana_url="https://kibana.example",
-            space="customer", ignore_ssl_errors=False,
-        )
+        connection = factory.call_args.args[0]
+        self.assertEqual((connection.api_key, connection.kibana_url, connection.kibana_space, connection.verify_tls),
+                         ("test-key", "https://kibana.example", "customer", True))
         load_rules.assert_not_called()
         self.assertIn("1 enabled, 1 disabled", self.stdout.getvalue())
         self.assertIn("No rule directories configured", self.stdout.getvalue())
@@ -262,9 +270,9 @@ class BuildProfileCommandTests(unittest.TestCase):
             build_profile.main(["--output", str(self.output), *arguments])
 
         request.assert_called_once()
-        self.assertEqual(request.call_args.args, (
-            "GET", "https://kibana.example/s/customer/api/detection_engine/rules/_find",
-        ))
+        self.assertEqual(request.call_args.kwargs["method"], "GET")
+        self.assertEqual(request.call_args.kwargs["url"],
+                         "https://kibana.example/s/customer/api/detection_engine/rules/_find")
         profile = load_profile(self.output)
         apply_profile(rule_data, profile.data)
         self.assertEqual([rule["enabled"] for rule in rule_data], [True, False])
@@ -293,11 +301,11 @@ class BuildProfileCommandTests(unittest.TestCase):
             encoding="utf-8",
         )
         factory, load_rules = self.run_command("--config", str(config_path), local_rules=[SimpleNamespace(id="one")])
-        load_rules.assert_called_once_with((rules_dir,), use_cache=True)
-        factory.assert_called_once_with(
-            api_key="test-key", cloud_id=None, kibana_url="https://acme.example",
-            space="acme", ignore_ssl_errors=True,
-        )
+        self.assertEqual(load_rules.call_args.args, ((rules_dir,),))
+        self.assertEqual(load_rules.call_args.kwargs["cache_dir"], self.root / ".cache/rules")
+        connection = factory.call_args.args[0]
+        self.assertEqual((connection.api_key, connection.kibana_url, connection.kibana_space, connection.verify_tls),
+                         ("test-key", "https://acme.example", "acme", False))
         self.assertNotIn("rule_dirs", yaml.safe_load(self.output.read_text()))
 
     def test_disable_missing_requires_local_sources(self):
@@ -328,16 +336,15 @@ class BuildProfileCommandTests(unittest.TestCase):
             self.assertEqual(list(self.output.parent.iterdir()), [self.output])
 
     def test_failure_on_later_page_does_not_publish_partial_profile(self):
-        def partial_response(*_args, **_kwargs):
-            yield self.remote_rules[0]
-            raise RuntimeError("second page unavailable")
-
+        self.session.request.side_effect = [
+            Mock(status_code=200, json=lambda: {"data": self.remote_rules[:1], "total": 2}),
+            requests.ConnectionError("second page unavailable"),
+        ]
         with (
             patch.dict(os.environ, self.environment, clear=True),
-            patch("detection_rules.misc.get_kibana_client", return_value=self.kibana),
-            patch.object(RuleResource, "find", side_effect=partial_response),
+            patch.object(build_profile, "kibana_client", return_value=self.kibana),
             contextlib.redirect_stdout(self.stdout),
-            self.assertRaisesRegex(ToolError, "second page unavailable"),
+            self.assertRaisesRegex(ToolError, "could not connect to Kibana"),
         ):
             build_profile.main(["--output", str(self.output)])
         self.assertFalse(self.output.exists())

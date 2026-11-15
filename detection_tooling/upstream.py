@@ -19,7 +19,7 @@ from datetime import date
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import TOOL_ROOT, ToolError
+from . import TOOL_ROOT, ToolError, __version__
 from .config import UpstreamConfig
 
 ELASTIC_RULE_DIRS = ("rules", "rules_building_block")
@@ -153,21 +153,26 @@ def reject_symlinks(path: Path, root: Path) -> None:
         raise ToolError(f"expected a managed subdirectory: {path}")
 
 
+def workspace_root(config: UpstreamConfig) -> Path:
+    return config.workspace.root if config.workspace is not None else config.elastic_root.parent.parent
 
 
-def check_download_directory(path: Path, label: str) -> None:
+def check_download_directory(path: Path, label: str, *, root: Path | None = None) -> None:
     """A downloaded source must never be staged into the tooling repository."""
-    reject_symlinks(path, TOOL_ROOT)
-    relative = path.resolve().relative_to(TOOL_ROOT).as_posix()
-    if git(TOOL_ROOT, "check-ignore", "-q", "--", relative, allowed=(0, 1)).returncode:
+    root = root or TOOL_ROOT
+    reject_symlinks(path, root)
+    if not (root / ".git").exists():
+        return  # installed application workspaces have no tooling Git repository
+    relative = path.resolve().relative_to(root).as_posix()
+    if git(root, "check-ignore", "-q", "--", relative, allowed=(0, 1)).returncode:
         raise ToolError(f"{label} must be gitignored in the tooling repository: {relative}")
-    if git(TOOL_ROOT, "ls-files", "--", relative).stdout:
+    if git(root, "ls-files", "--", relative).stdout:
         raise ToolError(f"{label} contains tracked tooling files: {relative}")
 
 
 def check_local_paths(config: UpstreamConfig) -> None:
     """Check the local Elastic checkout directory."""
-    check_download_directory(config.elastic_directory, "Elastic checkout")
+    check_download_directory(config.elastic_directory, "Elastic checkout", root=workspace_root(config))
 
 
 @contextlib.contextmanager
@@ -358,10 +363,11 @@ def elastic_requirements(checkout: Path) -> list[str]:
 def requirements_file(config: UpstreamConfig) -> Path:
     """Write the requirements file for the config's Elastic version: the tooling's own plus Elastic's."""
     path = config.elastic_root / f"requirements-{config.elastic_branch}.txt"
-    tooling = os.path.relpath(TOOL_ROOT / "requirements.txt", path.parent)
+    source = workspace_root(config) / "requirements.txt"
+    tooling = f"-r {os.path.relpath(source, path.parent)}" if source.is_file() else f"detection-tooling[cli]=={__version__}"
     lines = [f"# Python packages for Elastic {config.elastic_branch}, read from the pyproject.toml files in",
              f"# {config.elastic_directory.name}. Install them in a virtualenv for this version only.",
-             f"-r {tooling}", *elastic_requirements(config.elastic_directory)]
+             tooling, *elastic_requirements(config.elastic_directory)]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
@@ -440,10 +446,12 @@ def check_publish_repository(config: UpstreamConfig) -> None:
     if not config.repository or "REPLACE_ME" in config.repository:
         raise ToolError("set upstream.publish.repository in config.yml to your rules repository before publishing")
     identity = repository_identity(config.repository)
-    tooling = {repository_identity(str(TOOL_ROOT))}
-    for remote in git(TOOL_ROOT, "remote").stdout.splitlines():
+    root = workspace_root(config)
+    tooling = {repository_identity(str(root))}
+    remotes = git(root, "remote").stdout.splitlines() if (root / ".git").exists() else ()
+    for remote in remotes:
         for direction in ((), ("--push",)):
-            urls = git(TOOL_ROOT, "remote", "get-url", *direction, "--all", remote).stdout.splitlines()
+            urls = git(root, "remote", "get-url", *direction, "--all", remote).stdout.splitlines()
             tooling.update(map(repository_identity, urls))
     if identity in tooling:
         raise ToolError("upstream.publish.repository must be a separate rules repository, not detection-tooling")
@@ -477,12 +485,12 @@ def publish(config: UpstreamConfig, *, branch: str | None = None,
     check_publish_repository(config)
     revision = check_sources(config)
     branch = branch or config.branch or f"update-{date.today().isoformat()}"
-    git(TOOL_ROOT, "check-ref-format", f"refs/heads/{branch}")
-    git(TOOL_ROOT, "check-ref-format", "--branch", branch)
-    git(TOOL_ROOT, "check-ref-format", f"refs/heads/{config.base_branch}")
+    git(workspace_root(config), "check-ref-format", f"refs/heads/{branch}")
+    git(workspace_root(config), "check-ref-format", "--branch", branch)
+    git(workspace_root(config), "check-ref-format", f"refs/heads/{config.base_branch}")
     if branch == config.base_branch:
         raise ToolError("update branch must differ from upstream.publish.base_branch")
-    cache = TOOL_ROOT / ".cache" / "rule-updates"
+    cache = workspace_root(config) / ".cache" / "rule-updates"
     cache.mkdir(parents=True, exist_ok=True)
     workspace = Path(tempfile.mkdtemp(prefix="publish-", dir=cache))
     checkout = workspace / "repository"
