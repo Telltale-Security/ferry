@@ -1,0 +1,48 @@
+name: Pinned Elastic tests
+
+"on":
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  elastic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            upstream.lock
+      - name: Install package and CLI dependencies
+        run: python -m pip install -e '.[cli]'
+      - name: Fetch the pinned Elastic checkout and install its packages
+        shell: bash
+        run: |
+          python - <<'PY'
+          import subprocess
+          import sys
+          from detection_tooling import config as config_module, upstream
+          from detection_tooling.config import UpstreamConfig
+
+          config = UpstreamConfig()
+          pins = upstream.read_lock(config.elastic_lock)
+          if not pins:
+              raise SystemExit("upstream.lock has no Elastic pins")
+          config_module.DEFAULT_ELASTIC_BRANCH = max(pins, key=upstream.branch_order)
+          config = UpstreamConfig()
+          upstream.ensure_checkout(config)
+          requirements = upstream.requirements_file(config)
+          subprocess.run([sys.executable, "-m", "pip", "install", "-r", str(requirements)], check=True)
+          PY
+      - name: Run tests using the pinned Elastic library
+        run: python -m unittest discover -s tests/elastic -t .

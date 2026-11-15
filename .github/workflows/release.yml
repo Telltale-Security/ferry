@@ -1,0 +1,65 @@
+name: Build and release
+
+"on":
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Check the tag matches the package version
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          python - <<'PY'
+          import os
+          import re
+          from detection_tooling import __version__
+
+          tag = os.environ["RELEASE_TAG"]
+          if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?", tag):
+              raise SystemExit(f"Release tag must be a semantic version, got {tag!r}")
+          expected = f"v{__version__}"
+          if tag != expected:
+              raise SystemExit(f"Tag {tag!r} does not match package version {expected!r}")
+          PY
+      - name: Install package, CLI and build dependencies
+        run: python -m pip install -e '.[cli]' build
+      - name: Run core tests
+        run: python -m unittest discover -s tests/core -t .
+      - name: Build wheel and source distribution
+        run: python -m build
+      - name: Smoke-test the installed wheel outside the checkout
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/detection-tooling-wheel"
+          "$RUNNER_TEMP/detection-tooling-wheel/bin/python" -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/detection-tooling-wheel/bin/python" -c 'import detection_tooling.profiles, detection_tooling.grouping, detection_tooling.telemetry, detection_tooling.connection, detection_tooling.client'
+      - name: Attach distributions to a GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          options=()
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            options+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" dist/*.whl dist/*.tar.gz \
+            --verify-tag --title "$RELEASE_TAG" --generate-notes "${options[@]}"

@@ -23,6 +23,8 @@ library. Each Elastic version your configs use gets its own checkout in
 - [Exceptions](docs/exceptions.md): keeping rule exception lists in Git
 - [Upstream updates](docs/upstream-updates.md): updating and pinning Elastic rules and publishing a review branch
 - [Air-gapped machines](docs/air-gapped.md): bundling the tooling and its dependencies for a machine without internet access
+- [Library API](docs/library.md): using profiles, lightweight clients and telemetry in applications
+- [Releases](docs/releases.md): versions, CI and installable wheels
 
 ## Tools
 

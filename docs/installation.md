@@ -10,19 +10,67 @@ has the details.
 - [Running the tests](#running-the-tests)
 - [Migrating from `main.py`](#migrating-from-mainpy)
 
+## Install as a CLI or library
+
+For development in a checkout, install the command-line extras in editable mode:
+
+```bash
+python -m pip install -e '.[cli]'
+detection-tooling validate rules
+python validate.py rules
+```
+
+The console command and the root script use the same implementation. Console
+subcommands are `build-profile`, `sync`, `validate` and `prep`, for example
+`detection-tooling sync push --dry-run`. The root scripts remain available.
+
+An application that only needs the library installs the base package:
+
+```bash
+python -m pip install .
+```
+
+Its dependencies are PyYAML and requests. Elastic's detection-rules library is
+not a pip dependency. Core profile, grouping and telemetry modules import
+without loading Elastic, modifying `sys.path`, reading `.env` or downloading
+anything. See [Library API](library.md) for supported entry points.
+
+### Runtime workspace
+
+Installed commands write runtime data into a workspace, never `site-packages`.
+Choose one explicitly when running from an installed package:
+
+```bash
+detection-tooling --workspace /srv/detection-tooling sync update
+DETECTION_TOOLING_HOME=/srv/detection-tooling detection-tooling validate rules
+```
+
+The order is `--workspace PATH`, then `DETECTION_TOOLING_HOME`, then the source
+checkout when `upstream.lock` sits next to the package, then the current
+directory. The CLI alone resolves this choice. A workspace holds `config.yml`,
+`.env`, `upstream.lock`, Elastic checkouts under `external/elastic/`, caches,
+exception lists, changelogs and reports. Configured paths remain relative to
+the config file; command-line paths remain relative to the current directory.
+Library callers pass a `Workspace` or explicit paths and cache objects.
+
 ## Requirements
 
+- **Read-only API access:** building a profile without local rule directories
+  and `validate.py telemetry --from-kibana` use the lightweight HTTP client and
+  need no Elastic checkout or SDK. The API key needs read access to Security
+  rules in the selected Kibana space. Telemetry also needs Elasticsearch `read`
+  and `view_index_metadata` on the rules' index patterns. Alert lookups through
+  the library additionally need `read` on `.alerts-security.alerts-<space>`.
 - **Python 3.12.** The pinned Elastic toolchain only supports and builds with
   Python 3.12.
 - **A Kibana API key** with Elastic Security rule privileges. Building a
-  profile and `sync.py push elastic --dry-run` only need permission to read rules.
+  profile and `sync.py push --dry-run` only need permission to read rules.
   The same key is used for Elasticsearch, where telemetry checks need read
   access to the rules' indices.
 - **`less`**, for the interactive push review and telemetry report.
 - **Internet access for `sync.py update`**, and the first time a command needs
-  an Elastic version's rules or a pin has moved: HTTPS to the ET Open host and
-  Git access to the Elastic repository (GitHub, or your mirror in
-  `upstream.elastic.repository`). See
+  an Elastic version's rules or a pin has moved: Git access to the Elastic
+  repository (GitHub, or your mirror in `upstream.elastic.repository`). See
   [Upstream updates](upstream-updates.md#configure). Otherwise the commands
   work offline.
 
@@ -43,7 +91,7 @@ Elastic's detection-rules aren't part of the clone. Each config names its
 Elastic version (`upstream.elastic.version`), and every version gets its own
 shallow Git checkout in `external/elastic/detection-rules-<version>`, at the
 commit [`upstream.lock`](../upstream.lock) pins for it. The commands that need
-it (`sync.py pull`, `push elastic` and `publish`, `validate.py`,
+it (`sync.py pull`, `push` and `publish`, `validate.py`,
 `build_profile.py`) download it themselves when it is missing or at another
 commit than the pin, for example after a `git pull` that moved the pin. The
 checkouts are gitignored; only `upstream.lock` is part of this repository.
@@ -122,16 +170,15 @@ detection-tooling/
     └── requirements-<version>.txt   # that version's Python packages, generated when needed
 ```
 
-Published rule content lives in separate repositories. The upstream updater
-downloads ET Open locally only when you run `sync.py update suricata` (or
-`update all`) with Suricata enabled. The scripts create these local files and directories as you use them.
+Published rule content lives in separate repositories. The scripts create
+these local files and directories as you use them.
 All are gitignored:
 
 | Path | Contents |
 |---|---|
 | `config.yml`, `environments/` | Environment and upstream updater settings |
 | `external/` | One Elastic detection-rules checkout per Elastic version, and the generated requirements files |
-| `rules/` | Downloaded Suricata ET Open rules (`rules/suricata/et-open` by default; see [Upstream updates](upstream-updates.md#configure)) |
+| `rules/` | Local Kibana rules, including `sync.py pull` output |
 | `profiles/*` (except `example.yml`) | Your profiles |
 | `.env` | API keys, an optional Git token for the rules repository (`GIT_PAT`) and connection fallbacks |
 | `.cache/` | Parsed rules, telemetry mappings and publication checkouts; preserve any retained unpublished commits |
@@ -156,16 +203,15 @@ tooling uses:
 }
 ```
 
-[`sync.py update elastic`](upstream-updates.md#choosing-a-target) moves the pin
+[`sync.py update`](upstream-updates.md#refresh-upstream-rules) moves the pin
 of the config's version: it fetches the newest commit of that branch, replaces
 the version's checkout and writes the commit to `upstream.lock`. Other versions'
-pins stay as they are. `update all` also downloads ET Open when
-`upstream.suricata.enabled` is true.
+pins stay as they are.
 
 After an update, validate and record the new pin so other checkouts use it:
 
 ```bash
-python sync.py update elastic --config environments/acme.yml
+python sync.py update --config environments/acme.yml
 python validate.py rules --config environments/acme.yml
 git add upstream.lock
 git commit -m "Update Elastic 9.5 detection rules"
@@ -184,7 +230,7 @@ git checkout HEAD~1 -- upstream.lock
 To stop using a version, delete its entry from `upstream.lock` and its
 `external/elastic/detection-rules-<version>` directory.
 
-Profile overrides keep applying by `rule_id`. Run `sync.py push elastic --dry-run` to
+Profile overrides keep applying by `rule_id`. Run `sync.py push --dry-run` to
 see which rules the update changes in Kibana before pushing it.
 
 ### Migrating from the submodule
@@ -201,8 +247,13 @@ pulling the change that replaced it, update each config once:
 
 ## Running the tests
 
+`python -m unittest discover tests/core` needs no Elastic checkout or network.
+The `tests/elastic` package bootstraps the pinned Elastic library and requires
+its version-specific packages. Run it separately when those are available.
+
 ```bash
-python -m unittest discover -s tests -t .
+python -m unittest discover -s tests/core -t .
+python -m unittest discover -s tests/elastic -t .
 ```
 
 The tests that need Elastic's library or rules use the newest Elastic version
@@ -215,7 +266,7 @@ packages (`external/elastic/requirements-<version>.txt`).
 |---|---|
 | `main.py build-profile --output X [--profile BASE]` | `build_profile.py --output X [--base BASE]` |
 | `main.py pull` | `sync.py pull` |
-| `main.py deploy [--overwrite]` | `sync.py push elastic` (interactive review), `sync.py push elastic --dry-run` (preview), `sync.py push elastic --force` (unattended) |
+| `main.py deploy [--overwrite]` | `sync.py push` (interactive review), `sync.py push --dry-run` (preview), `sync.py push --force` (unattended) |
 | `main.py test` | `validate.py rules` |
 | `main.py telemetry` | `validate.py telemetry` (`--from-kibana` for Kibana's enabled rules) |
 
