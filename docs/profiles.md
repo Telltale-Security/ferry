@@ -90,7 +90,7 @@ overrides it for one run. It's used by:
 
 | Command | Uses the profile to |
 |---|---|
-| `sync.py push elastic` | Decide which rules are pushed and enabled, and apply the overrides |
+| `sync.py push` | Decide which rules are pushed and enabled, and apply the overrides |
 | `validate.py rules` | Report how many rules the profile modifies or disables, and per-rule overrides that match no local rule |
 | `validate.py telemetry` | Check the rules the profile enables, and point out disabled rules whose data is available |
 

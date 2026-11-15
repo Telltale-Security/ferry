@@ -82,7 +82,7 @@ class ArchiveTests(unittest.TestCase):
         files = {name for name in self.archived(self.root / "dist") if (self.root / name).is_file()}
 
         self.assertEqual(files, {
-            "sync.py", "config.yml", ".env.example", "rules/suricata/et-open/a.rules", "exceptions/host/a.yml",
+            "sync.py", "config.yml", ".env.example", "exceptions/host/a.yml",
             "vendor/requirements.txt", "vendor/wheels/a-1-py3-none-any.whl", "upstream.lock",
             "external/elastic/detection-rules-9.5/rules/a.toml",
             "external/elastic/detection-rules-9.5/.github/workflows/ci.yml",
@@ -124,13 +124,13 @@ class MainTests(unittest.TestCase):
         calls = self.run_main("--config", "environments/acme.yml")
         self.assertEqual(calls, [(
             "Fetching upstream rules with sync.py update", sys.executable, prep.TOOL_ROOT / "sync.py", "update",
-            "all", "--config", "environments/acme.yml",
+            "--config", "environments/acme.yml",
         )])
 
-    def test_updates_everything_unless_a_target_is_named(self):
-        self.assertEqual(self.run_main()[0][3:], ("update", "all"))
-        self.assertEqual(self.run_main("suricata")[0][3:], ("update", "suricata"))
-        self.assertEqual(self.run_main("elastic", "--config", "acme.yml")[0][3:], ("update", "elastic", "--config", "acme.yml"))
+    def test_updates_elastic_and_retains_its_optional_compatibility_target(self):
+        self.assertEqual(self.run_main()[0][3:], ("update",))
+        self.assertEqual(self.run_main("elastic")[0][3:], ("update",))
+        self.assertEqual(self.run_main("elastic", "--config", "acme.yml")[0][3:], ("update", "--config", "acme.yml"))
 
     def test_no_update_skips_it(self):
         self.assertEqual(self.run_main("--no-update"), [])
@@ -151,9 +151,9 @@ class MainTests(unittest.TestCase):
 
     def test_a_target_conflicts_with_no_update(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            prep.parse_args(["suricata", "--no-update"])
+            prep.parse_args(["elastic", "--no-update"])
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            prep.parse_args(["kibana"])
+            prep.parse_args(["suricata"])
 
     def test_rejects_malformed_python_versions(self):
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

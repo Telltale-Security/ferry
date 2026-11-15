@@ -21,7 +21,6 @@ import yaml
 from . import ELASTIC_ROOT, TOOL_ROOT, UPSTREAM_LOCK, ToolError
 
 DEFAULT_CONFIG = TOOL_ROOT / "config.yml"
-ET_OPEN_URL = "https://rules.emergingthreats.net/open/suricata/emerging.rules.tar.gz"
 ELASTIC_REPOSITORY = "https://github.com/elastic/detection-rules.git"
 # The Elastic branch for configs that name no version: upstream's default branch, its development version.
 DEFAULT_ELASTIC_BRANCH = "main"
@@ -34,7 +33,7 @@ DEFAULT_GIT_USERNAME = "x-access-token"
 SECTIONS = {
     "kibana": ("url", "space"),
     "elasticsearch": ("url",),
-    "upstream": ("suricata", "elastic", "publish"),
+    "upstream": ("elastic", "publish"),
     "telemetry": (
         "fallback_index_patterns", "lookback", "timestamp_field", "workers",
         "msearch_batch_size", "mapping_cache_ttl", "enabled_only",
@@ -60,19 +59,15 @@ class Telemetry:
 
 @dataclass(frozen=True)
 class UpstreamConfig:
-    suricata_directory: Path = TOOL_ROOT / "rules" / "suricata" / "et-open"
     # Fixed locations rather than settings: one checkout per Elastic version under elastic_root, whose
     # commits upstream.lock pins. The scripts load the Elastic library from the config's checkout.
     elastic_root: Path = ELASTIC_ROOT
     elastic_lock: Path = UPSTREAM_LOCK
     elastic_repository: str = ELASTIC_REPOSITORY
-    suricata_enabled: bool = True
-    suricata_url: str = ET_OPEN_URL
     elastic_version: str | None = None  # Elastic Stack version, e.g. "9.5"; None follows upstream's default branch
     repository: str | None = None
     base_branch: str = "main"
     branch: str | None = None
-    suricata_target: str = "suricata/et-open"
     elastic_target: str = "elastic"
     # Name of the environment variable holding a personal access token for an HTTPS
     # rules repository. The token itself is only ever read from the environment.
@@ -183,9 +178,8 @@ def _read_file(path: Path) -> dict[str, Any]:
 def _upstream_config(data: dict[str, Any], base: Path, where: str) -> UpstreamConfig:
     settings = data.get("upstream") or {}
     allowed = {
-        "suricata": {"enabled", "url", "directory"},
         "elastic": {"repository", "version"},
-        "publish": {"repository", "base_branch", "branch", "suricata_directory", "elastic_directory",
+        "publish": {"repository", "base_branch", "branch", "elastic_directory",
                     "token_env", "username"},
     }
     sections = {}
@@ -201,17 +195,9 @@ def _upstream_config(data: dict[str, Any], base: Path, where: str) -> UpstreamCo
         if unknown:
             raise ToolError(f"{where}unknown upstream.{name} key(s): {', '.join(sorted(map(str, unknown)))}")
         sections[name] = value
-    suricata = sections["suricata"]
-    enabled = suricata.get("enabled", True)
-    if not isinstance(enabled, bool):
-        raise ToolError(f"{where}upstream.suricata.enabled must be true or false")
 
     def string(section: str, key: str) -> str | None:
         return _string(sections[section], key, f"{where}upstream.{section}.")
-
-    def local_path(value: str) -> Path:
-        # Retain symlinks and parent components for the updater's safety checks.
-        return (base / Path(value).expanduser()).absolute()
 
     def target(key: str, default: str) -> str:
         value = string("publish", key) or default
@@ -249,26 +235,17 @@ def _upstream_config(data: dict[str, Any], base: Path, where: str) -> UpstreamCo
         raise ToolError(f"{where}upstream.elastic.repository must use HTTPS, SSH or a local path, not "
                         f"{urlsplit(elastic_repository).scheme}://")
     config = UpstreamConfig(
-        suricata_directory=local_path(string("suricata", "directory") or "rules/suricata/et-open"),
         elastic_root=ELASTIC_ROOT,
         elastic_lock=UPSTREAM_LOCK,
         elastic_repository=elastic_repository,
-        suricata_enabled=enabled,
-        suricata_url=string("suricata", "url") or ET_OPEN_URL,
         elastic_version=version.strip() if version is not None else None,
         repository=repository("publish"),
         base_branch=string("publish", "base_branch") or "main",
         branch=string("publish", "branch"),
-        suricata_target=target("suricata_directory", "suricata/et-open"),
         elastic_target=target("elastic_directory", "elastic"),
         token_env=token_env,
         username=username,
     )
-    first, second = PurePosixPath(config.suricata_target), PurePosixPath(config.elastic_target)
-    if first == second or first in second.parents or second in first.parents:
-        raise ToolError(f"{where}upstream publish directories must not overlap")
-    if enabled and urlsplit(config.suricata_url).scheme != "https":
-        raise ToolError(f"{where}upstream.suricata.url must use HTTPS")
     return config
 
 

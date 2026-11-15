@@ -155,10 +155,10 @@ activemq-data/
 /config.yml
 /environments/
 
-# Downloaded upstream rules
+# Local Kibana rules
 /rules/
 
-# Elastic detection-rules checkout, downloaded by sync.py fetch at the commit in upstream.lock
+# Elastic detection-rules checkout, downloaded as needed at the commit in upstream.lock
 /external/
 
 # Parsed rule cache (see detection_tooling/rules.py)

@@ -55,7 +55,7 @@ sync_exceptions: true
 
 # Skip TLS certificate verification for Kibana, Elasticsearch and the HTTPS rules
 # repository that `sync.py publish` pushes to (see upstream.publish below). Only
-# that repository is affected, not the Elastic download or the ET Open download.
+# that repository is affected, not the Elastic download.
 # Wins over the IGNORE_SSL_ERRORS environment variable. Insecure: prefer trusting
 # your certificate authority.
 # ignore_ssl_errors: false
@@ -78,26 +78,14 @@ telemetry:
   # Skip disabled-rule readiness advice to reduce the number of index scopes.
   enabled_only: false
 
-# Used by `sync.py update <suricata|elastic|all>`, `sync.py publish` and
-# `sync.py push suricata`; no Kibana API key is needed.
+# Used by `sync.py update` and `sync.py publish`; no Kibana API key is needed.
 upstream:
-  suricata:
-    # Set false to skip ET Open downloads and leave destination Suricata files alone.
-    enabled: true
-    # Emerging Threats Open ruleset; must use HTTPS. Choose the feed matching your
-    # sensors; ET publishes one per Suricata version, for example:
-    # url: https://rules.emergingthreats.net/open/suricata-7.0.3/emerging.rules.tar.gz
-    url: https://rules.emergingthreats.net/open/suricata/emerging.rules.tar.gz
-    # Created only on update and replaced completely each time; keep this under the
-    # gitignored rules/ directory. Environments with different feeds need
-    # different directories, or each update overwrites the other's rules.
-    directory: rules/suricata/et-open
   elastic:
     # Where Elastic's detection-rules are downloaded from: an HTTPS or SSH clone
     # URL, or a local path, such as an internal mirror. Each version gets its own
     # checkout, external/elastic/detection-rules-<version>, at the commit that
     # upstream.lock (committed with this tooling) pins for it. Commands fetch it
-    # when they need it; `sync.py update elastic` moves the pin to the newest commit.
+    # when they need it; `sync.py update` moves the pin to the newest commit.
     # repository: https://github.com/elastic/detection-rules.git
     # Your Elastic Stack version: the branch of Elastic's detection-rules this
     # config uses (branches are named like the version, e.g. 9.5). Configs for
@@ -113,9 +101,8 @@ upstream:
     # Optional fixed branch name. When unset, defaults to update-YYYY-MM-DD
     # using today's local date. The --branch option overrides this setting.
     branch: null
-    # Entirely managed directories in the destination repository. Keep custom
-    # rules outside these paths: updates replace their contents and remove old files.
-    suricata_directory: suricata/et-open
+    # Entirely managed directory in the destination repository. Keep custom
+    # rules outside this path: updates replace their contents and remove old files.
     # Receives rules/, rules_building_block/, LICENSE.txt and NOTICE.txt from Elastic.
     elastic_directory: elastic
     # For an HTTPS repository: the environment variable (set it in .env) holding a

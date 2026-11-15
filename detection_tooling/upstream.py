@@ -1,10 +1,9 @@
-"""Fetch upstream rule sources and publish snapshots to a separate Git repository."""
+"""Fetch Elastic detection rules and publish snapshots to a separate Git repository."""
 
 from __future__ import annotations
 
 import base64
 import contextlib
-import hashlib
 import json
 import os
 import re
@@ -12,55 +11,21 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
 import tomllib
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
-from pathlib import Path, PurePosixPath
-from urllib.error import URLError
+from pathlib import Path
 from urllib.parse import urlsplit
-from urllib.request import urlopen
 
 from . import TOOL_ROOT, ToolError
 from .config import UpstreamConfig
 
 ELASTIC_RULE_DIRS = ("rules", "rules_building_block")
-MAX_DOWNLOAD = 64 * 1024 * 1024
-MAX_EXTRACTED = 256 * 1024 * 1024
-TARGETS = ("suricata", "elastic", "all")
 COMMIT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")  # SHA-1, or SHA-256 repositories
 # Shipped inside the Elastic checkout and loaded from it, so never installed.
 BUNDLED_PACKAGES = {"detection-rules-kql", "detection-rules-kibana"}
-
-
-@dataclass(frozen=True)
-class Sources:
-    """The upstream rule sets one run covers."""
-
-    suricata: bool = True
-    elastic: bool = True
-    # Suricata is switched off in the config and the run did not ask for it by name.
-    skipped_suricata: bool = False
-
-
-def resolve_sources(config: UpstreamConfig, target: str | None = None) -> Sources:
-    """Turn a command-line target into the sources to process.
-
-    ``all`` (and no target, used by ``publish``) covers every enabled source.
-    Naming ``suricata`` while the config disables it is an error rather than a
-    silent no-op.
-    """
-    if target not in (None, *TARGETS):
-        raise ToolError(f"unknown target {target!r}; choose from {', '.join(TARGETS)}")
-    if target == "suricata" and not config.suricata_enabled:
-        raise ToolError("Suricata updates are disabled (upstream.suricata.enabled: false); "
-                        "enable them in the config to use the suricata target")
-    wants_suricata = target in (None, "suricata", "all")
-    suricata = wants_suricata and config.suricata_enabled
-    return Sources(suricata=suricata, elastic=target in (None, "elastic", "all"),
-                   skipped_suricata=wants_suricata and not suricata)
 
 
 @dataclass(frozen=True)
@@ -188,6 +153,8 @@ def reject_symlinks(path: Path, root: Path) -> None:
         raise ToolError(f"expected a managed subdirectory: {path}")
 
 
+
+
 def check_download_directory(path: Path, label: str) -> None:
     """A downloaded source must never be staged into the tooling repository."""
     reject_symlinks(path, TOOL_ROOT)
@@ -198,81 +165,9 @@ def check_download_directory(path: Path, label: str) -> None:
         raise ToolError(f"{label} contains tracked tooling files: {relative}")
 
 
-def check_local_paths(config: UpstreamConfig, sources: Sources) -> None:
-    """Check the local directories this run uses."""
-    if sources.suricata:
-        check_download_directory(config.suricata_directory, "download directory")
-    if sources.elastic:
-        check_download_directory(config.elastic_directory, "Elastic checkout")
-    if sources.suricata:
-        suricata, elastic = config.suricata_directory.resolve(), config.elastic_directory.resolve()
-        if suricata == elastic or suricata in elastic.parents or elastic in suricata.parents:
-            raise ToolError("local Suricata and Elastic directories must not overlap")
-
-
-def download_archive(url: str, target: Path) -> str:
-    digest = hashlib.sha256()
-    try:
-        with urlopen(url, timeout=60) as response, target.open("wb") as output:
-            if urlsplit(response.geturl()).scheme != "https":
-                raise ToolError("ET Open download redirected away from HTTPS")
-            size = 0
-            while chunk := response.read(1024 * 1024):
-                size += len(chunk)
-                if size > MAX_DOWNLOAD:
-                    raise ToolError("ET Open archive exceeds the 64 MiB download limit")
-                digest.update(chunk)
-                output.write(chunk)
-    except (OSError, URLError) as exc:
-        raise ToolError(f"ET Open download failed: {exc}") from None
-    return digest.hexdigest()
-
-
-def unpack_et_open(archive: Path, target: Path) -> int:
-    """Copy regular files under rules/ without trusting tar paths or link entries."""
-    total = 0
-    names: set[str] = set()
-    rule_count = 0
-    try:
-        with tarfile.open(archive, "r:gz") as source:
-            for index, member in enumerate(source):
-                if index >= 10000:
-                    raise ToolError("ET Open archive contains too many entries")
-                path = PurePosixPath(member.name)
-                if path.is_absolute() or ".." in path.parts or ".git" in path.parts or "\\" in member.name:
-                    raise ToolError(f"unsafe archive path: {member.name}")
-                if not path.parts or path.parts[0] != "rules" or not (member.isfile() or member.isdir()):
-                    raise ToolError(f"unexpected archive entry: {member.name}")
-                if member.isdir():
-                    continue
-                relative = path.relative_to("rules")
-                if relative == PurePosixPath(".") or str(relative) in names:
-                    raise ToolError(f"duplicate or invalid archive entry: {member.name}")
-                names.add(str(relative))
-                total += member.size
-                if total > MAX_EXTRACTED:
-                    raise ToolError("ET Open archive exceeds the 256 MiB expanded limit")
-                destination = target / relative
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                stream = source.extractfile(member)
-                if stream is None:
-                    raise ToolError(f"cannot read archive entry: {member.name}")
-                with stream, destination.open("wb") as output:
-                    shutil.copyfileobj(stream, output)
-                if relative.suffix == ".rules" and member.size:
-                    rule_count += 1
-    except (OSError, tarfile.TarError, EOFError) as exc:
-        raise ToolError(f"invalid ET Open archive: {exc}") from None
-    if not rule_count:
-        raise ToolError("ET Open archive contains no non-empty .rules files")
-    return rule_count
-
-
-def mirror_directory(source: Path, target: Path) -> None:
-    """Replace a directory snapshot, including files retired upstream."""
-    if target.exists():
-        shutil.rmtree(target)
-    shutil.copytree(source, target)
+def check_local_paths(config: UpstreamConfig) -> None:
+    """Check the local Elastic checkout directory."""
+    check_download_directory(config.elastic_directory, "Elastic checkout")
 
 
 @contextlib.contextmanager
@@ -294,14 +189,6 @@ def swap_in(replacement: Path, target: Path) -> None:
         if previous.exists():
             previous.rename(target)
         raise
-
-
-def replace_download(source: Path, target: Path) -> None:
-    """Prepare a complete replacement before moving the previous download aside."""
-    with staging_beside(target) as staging:
-        replacement = staging / "new"
-        shutil.copytree(source, replacement)
-        swap_in(replacement, target)
 
 
 def branch_order(branch: str) -> tuple[int, int, int, str]:
@@ -435,7 +322,7 @@ def ensure_checkout(config: UpstreamConfig) -> Path:
         return directory  # a prep.py bundle, checked against the lock when it was packed
     if reusable_revision(config) == commit:
         return directory
-    check_local_paths(config, Sources(suricata=False, elastic=True))
+    check_local_paths(config)
     check_unmodified(config, "fetching the pinned commit would discard them")
     print(f"Fetching Elastic {branch} at {commit}, as {config.elastic_lock.name} pins ...", flush=True)
     try:
@@ -516,40 +403,24 @@ def check_requirements(config: UpstreamConfig) -> None:
                         "Elastic versions need different packages, so use a separate virtualenv per version.")
 
 
-def pull(config: UpstreamConfig, sources: Sources | None = None) -> None:
-    """Refresh the given sources (default: every enabled one). Elastic moves to its newest commit, pinned in the lock."""
-    sources = sources or resolve_sources(config)
-    check_local_paths(config, sources)
-    if sources.elastic:
-        check_unmodified(config, "an update would discard them")
-    elastic_staging = staging_beside(config.elastic_directory) if sources.elastic else contextlib.nullcontext()
-    with tempfile.TemporaryDirectory(prefix="et-open-") as temporary, elastic_staging as checkouts:
-        staging = Path(temporary)
-        archive, extracted = staging / "rules.tar.gz", staging / "rules"
-        if sources.suricata:
-            print(f"Downloading ET Open from {config.suricata_url} ...", flush=True)
-            checksum = download_archive(config.suricata_url, archive)
-            count = unpack_et_open(archive, extracted)
-        elif sources.skipped_suricata:
-            print("Suricata updates are disabled; skipping ET Open.")
-        if sources.elastic:
-            print(f"Updating the Elastic rules (branch {config.elastic_branch}) from {config.elastic_repository} ...",
-                  flush=True)
-            checkout = new_checkout(checkouts / "checkout")
-            commit = newest_elastic_commit(config, checkout)
-            if commit == reusable_revision(config):
-                print("The Elastic checkout already has the newest commit.")
-            else:
-                commit = fetch_elastic(config, checkout, elastic_ref(config))
-                swap_in(checkout, config.elastic_directory)
-            pinned = write_lock(config.elastic_lock, config.elastic_branch, commit)
-        if sources.suricata:
-            replace_download(extracted, config.suricata_directory)
-            print(f"ET Open: {count} category files -> {config.suricata_directory}\nArchive SHA-256: {checksum}")
-    if sources.elastic:
-        lock = config.elastic_lock.name
-        note = f"Pinned in {lock}; commit it so other checkouts use the same rules." if pinned else f"{lock} already pins it."
-        print(f"Elastic {config.elastic_branch}: {commit} -> {config.elastic_directory}\n{note}")
+def pull(config: UpstreamConfig) -> None:
+    """Refresh Elastic to its newest commit and pin it in the lock file."""
+    check_local_paths(config)
+    check_unmodified(config, "an update would discard them")
+    with staging_beside(config.elastic_directory) as checkouts:
+        print(f"Updating the Elastic rules (branch {config.elastic_branch}) from {config.elastic_repository} ...",
+              flush=True)
+        checkout = new_checkout(checkouts / "checkout")
+        commit = newest_elastic_commit(config, checkout)
+        if commit == reusable_revision(config):
+            print("The Elastic checkout already has the newest commit.")
+        else:
+            commit = fetch_elastic(config, checkout, elastic_ref(config))
+            swap_in(checkout, config.elastic_directory)
+        pinned = write_lock(config.elastic_lock, config.elastic_branch, commit)
+    lock = config.elastic_lock.name
+    note = f"Pinned in {lock}; commit it so other checkouts use the same rules." if pinned else f"{lock} already pins it."
+    print(f"Elastic {config.elastic_branch}: {commit} -> {config.elastic_directory}\n{note}")
 
 
 def repository_identity(value: str) -> str:
@@ -579,40 +450,32 @@ def check_publish_repository(config: UpstreamConfig) -> None:
     remote_access(config)  # fail before any download when the token itself is unusable
 
 
-def check_sources(config: UpstreamConfig, sources: Sources) -> str:
-    """Check the downloaded rules the run publishes; returns the Elastic revision ("" when unused)."""
-    check_local_paths(config, sources)
-    if sources.suricata and (not config.suricata_directory.is_dir()
-                             or not any(config.suricata_directory.rglob("*.rules"))):
-        raise ToolError("ET Open rules are missing; run sync.py update suricata first")
-    revision = ""
-    if sources.elastic:
-        ensure_checkout(config)  # the pinned commit, fetched if this checkout doesn't have it yet
-        for name in ELASTIC_RULE_DIRS:
-            directory = config.elastic_directory / name
-            if not directory.is_dir() or not any(directory.rglob("*.toml")):
-                raise ToolError(f"Elastic rules are missing in {directory}")
-        # The commit message names the revision, so it must be known and the files must match it.
-        revision = checkout_revision(config) or ""
-        if not revision:
-            raise ToolError(f"the Elastic checkout {config.elastic_directory} has no Git metadata (a prep.py "
-                            "bundle?), so its revision is unknown; publish from the machine that made the bundle")
-        check_unmodified(config, "refusing to publish an untracked snapshot")
-    directories = [config.elastic_directory / name for name in ELASTIC_RULE_DIRS] if sources.elastic else []
-    if sources.suricata:
-        directories.append(config.suricata_directory)
-    for source in directories:
+def check_sources(config: UpstreamConfig) -> str:
+    """Check the pinned Elastic rules for publication and return their revision."""
+    check_local_paths(config)
+    ensure_checkout(config)
+    for name in ELASTIC_RULE_DIRS:
+        directory = config.elastic_directory / name
+        if not directory.is_dir() or not any(directory.rglob("*.toml")):
+            raise ToolError(f"Elastic rules are missing in {directory}")
+    # The commit message names the revision, so it must be known and the files must match it.
+    revision = checkout_revision(config)
+    if not revision:
+        raise ToolError(f"the Elastic checkout {config.elastic_directory} has no Git metadata (a prep.py "
+                        "bundle?), so its revision is unknown; publish from the machine that made the bundle")
+    check_unmodified(config, "refusing to publish an untracked snapshot")
+    for name in ELASTIC_RULE_DIRS:
+        source = config.elastic_directory / name
         if any(path.is_symlink() for path in source.rglob("*")):
             raise ToolError(f"refusing symlinks in source rules: {source}")
     return revision
 
 
-def publish(config: UpstreamConfig, *, sources: Sources | None = None, branch: str | None = None,
+def publish(config: UpstreamConfig, *, branch: str | None = None,
             no_push: bool = False, dry_run: bool = False) -> None:
-    """Publish the given sources (default: every enabled one) to a new review branch."""
-    sources = sources or resolve_sources(config)
+    """Publish the pinned Elastic rules to a new review branch."""
     check_publish_repository(config)
-    revision = check_sources(config, sources)
+    revision = check_sources(config)
     branch = branch or config.branch or f"update-{date.today().isoformat()}"
     git(TOOL_ROOT, "check-ref-format", f"refs/heads/{branch}")
     git(TOOL_ROOT, "check-ref-format", "--branch", branch)
@@ -645,29 +508,19 @@ def publish(config: UpstreamConfig, *, sources: Sources | None = None, branch: s
         print(f"Cloning rules repository ({config.base_branch}) ...", flush=True)
         remote_git(workspace, "clone", "--single-branch", "--branch", config.base_branch,
                    "--no-recurse-submodules", "--", str(config.repository), str(checkout))
-        # Only the directories of the published sources are touched and staged.
-        managed = []
         elastic_target = checkout / config.elastic_target
-        if sources.elastic:
-            reject_symlinks(elastic_target, checkout)
-            managed.append(config.elastic_target)
-        if sources.suricata:
-            suricata_target = checkout / config.suricata_target
-            reject_symlinks(suricata_target, checkout)
-            mirror_directory(config.suricata_directory, suricata_target)
-            managed.append(config.suricata_target)
-        if sources.elastic:
-            # The entire Elastic target is managed, including removal of retired files.
-            if elastic_target.exists():
-                shutil.rmtree(elastic_target)
-            elastic_target.mkdir(parents=True)
-            for name in ELASTIC_RULE_DIRS:
-                shutil.copytree(config.elastic_directory / name, elastic_target / name)
-            for name in ("LICENSE.txt", "NOTICE.txt"):
-                source = config.elastic_directory / name
-                if source.is_file():
-                    shutil.copyfile(source, elastic_target / name)
-        git(checkout, "add", "-A", "--", *managed)
+        reject_symlinks(elastic_target, checkout)
+        # The entire Elastic target is managed, including removal of retired files.
+        if elastic_target.exists():
+            shutil.rmtree(elastic_target)
+        elastic_target.mkdir(parents=True)
+        for name in ELASTIC_RULE_DIRS:
+            shutil.copytree(config.elastic_directory / name, elastic_target / name)
+        for name in ("LICENSE.txt", "NOTICE.txt"):
+            source = config.elastic_directory / name
+            if source.is_file():
+                shutil.copyfile(source, elastic_target / name)
+        git(checkout, "add", "-A", "--", config.elastic_target)
         if git(checkout, "diff", "--cached", "--quiet", allowed=(0, 1)).returncode == 0:
             print("Rules are already current; no branch, commit or push needed.")
             return
@@ -681,13 +534,8 @@ def publish(config: UpstreamConfig, *, sources: Sources | None = None, branch: s
             raise ToolError(f"remote branch already exists: {branch}; set --branch or upstream.publish.branch to a new name")
         git(checkout, "switch", "-c", branch)
         keep = True
-        names = [name for name, used in (("Suricata", sources.suricata), ("Elastic", sources.elastic)) if used]
-        provenance = []
-        if sources.suricata:
-            provenance.append(f"ET Open source: {config.suricata_url}")
-        if sources.elastic:
-            provenance.append(f"Elastic source revision: {revision} (branch {config.elastic_branch})")
-        git(checkout, "commit", "-m", f"Update {' and '.join(names)} rules", "-m", "\n".join(provenance))
+        git(checkout, "commit", "-m", "Update Elastic rules",
+            "-m", f"Elastic source revision: {revision} (branch {config.elastic_branch})")
         commit = git(checkout, "rev-parse", "HEAD").stdout.strip()
         print(f"Created branch {branch}\nCommit: {commit}")
         if no_push:

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Package the tooling for an air-gapped machine.
 
-Runs `sync.py update` to fetch the latest upstream rules (all of them unless you
-name suricata or elastic), rebuilds vendor/ with every Python package the
-scripts need, tests an offline install from it and writes a .tar.gz of the
+Runs `sync.py update` to fetch the latest Elastic detection rules, rebuilds
+vendor/ with every Python package the scripts need, tests an offline install
+from it and writes a .tar.gz of the
 project. The archive leaves out secrets (.env), the virtualenv, Git history,
 caches and this machine's push logs and reports.
 
@@ -31,7 +31,7 @@ from pathlib import Path, PurePosixPath
 from detection_tooling import TOOL_ROOT, ToolError
 from detection_tooling.cli import resolve_cli_path, run
 from detection_tooling.config import load_config
-from detection_tooling.upstream import TARGETS, elastic_requirements, ensure_checkout
+from detection_tooling.upstream import elastic_requirements, ensure_checkout
 
 VENDOR = TOOL_ROOT / "vendor"
 WHEELS = VENDOR / "wheels"
@@ -66,8 +66,8 @@ def _python_version(value: str) -> str:
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument(
-        "target", nargs="?", choices=TARGETS, metavar="{suricata,elastic,all}",
-        help="which upstream rules sync.py update refreshes before packaging (default: all)",
+        "target", nargs="?", choices=("elastic",),
+        help="optional compatibility target (default: elastic)",
     )
     parser.add_argument("--config", help="environment config file for sync.py update (default: config.yml next to the scripts)")
     parser.add_argument("--no-update", action="store_true", help="skip sync.py update and package the rules already on disk")
@@ -86,7 +86,6 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.no_update and args.target:
         parser.error(f"--no-update skips the update, so there is nothing for the {args.target} target to refresh")
-    args.target = args.target or "all"
     return args
 
 
@@ -147,6 +146,8 @@ def verify_install(versions: Sequence[str], checkout: Path) -> None:
 def excluded(relative: PurePosixPath, elastic: PurePosixPath) -> bool:
     if relative.parts[0] in EXCLUDED_TOP_LEVEL:
         return True
+    if relative.parts[:2] == ("rules", "suricata"):
+        return True
     # Only the bundled version's Elastic checkout: the others need packages vendor/ doesn't hold.
     if relative.parts[:2] == ("external", "elastic") and len(relative.parts) > 2 and relative.parts[:3] != elastic.parts:
         return True
@@ -180,7 +181,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     platforms = args.platform or list(PLATFORMS)
     if not args.no_update:
         call("Fetching upstream rules with sync.py update", sys.executable, TOOL_ROOT / "sync.py", "update",
-             args.target, *(["--config", args.config] if args.config else []))
+             *(["--config", args.config] if args.config else []))
     # One Elastic version per bundle: the config's. The air-gapped copy has no Git metadata to
     # check, so its checkout must be the pinned commit now.
     upstream = load_config(args.config, validate_rule_dirs=False).upstream
