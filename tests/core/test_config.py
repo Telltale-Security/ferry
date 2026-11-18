@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import unittest
@@ -6,6 +7,7 @@ from unittest.mock import patch
 
 from detection_tooling import ToolError, config as config_module
 from detection_tooling.config import load_config
+from detection_tooling.workspace import Workspace
 
 
 class ConfigTests(unittest.TestCase):
@@ -93,6 +95,40 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.telemetry.lookback, "7d")
         self.assertEqual(config.telemetry.fallback_index_patterns, ("logs-*",))
 
+    def test_replacing_a_bundled_config_with_the_example_keeps_the_bundled_version(self):
+        workspace = Workspace(self.root)
+        workspace.bundle_manifest.write_text(json.dumps({
+            "schema_version": 1, "elastic": {"branch": "9.2", "commit": "a" * 40},
+        }))
+        example = Path(config_module.__file__).resolve().parent.parent / "config.example.yml"
+        workspace.config.write_text(example.read_text())
+        config = load_config(workspace=workspace, validate_rule_dirs=False)
+        self.assertEqual(config.upstream.elastic_branch, "9.2")
+        self.assertEqual(config.rule_dirs, (workspace.elastic_root / "detection-rules-9.2/rules",))
+
+    def test_an_explicit_version_overrides_the_bundle_default(self):
+        workspace = Workspace(self.root)
+        workspace.bundle_manifest.write_text(json.dumps({
+            "schema_version": 1, "elastic": {"branch": "9.2", "commit": "a" * 40},
+        }))
+        config = load_config(str(self.write("upstream:\n  elastic:\n    version: '9.5'\n")), workspace=workspace)
+        self.assertEqual(config.upstream.elastic_branch, "9.5")
+
+    def test_without_a_bundle_manifest_the_default_remains_main(self):
+        with patch.object(config_module, "DEFAULT_ELASTIC_BRANCH", "main"):
+            config = load_config(workspace=Workspace(self.root))
+        self.assertEqual(config.upstream.elastic_branch, "main")
+
+    def test_rejects_invalid_bundle_metadata_instead_of_guessing_a_version(self):
+        workspace = Workspace(self.root)
+        for data in ("not json", "[]", '{"schema_version": true}', json.dumps({
+            "schema_version": 1, "elastic": {"branch": "9.2", "commit": "not-a-commit"},
+        })):
+            with self.subTest(data=data):
+                workspace.bundle_manifest.write_text(data)
+                with self.assertRaisesRegex(ToolError, "bundle manifest"):
+                    load_config(workspace=workspace)
+
     def test_upstream_commands_can_load_config_before_kibana_rule_directories_exist(self):
         path = self.write("rule_dirs: [../missing]\nupstream:\n  elastic:\n    version: '9.5'\n")
         config = load_config(str(path), validate_rule_dirs=False)
@@ -125,6 +161,18 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(config.pull_exceptions)
         self.assertEqual(config.exceptions_directory, self.root / "exceptions" / "acme")
 
+    def test_fleet_sync_is_opt_in_and_has_an_independent_profile(self) -> None:
+        defaults = load_config()
+        self.assertFalse(defaults.sync_fleet)
+        self.assertIsNone(defaults.fleet_profile)
+        config = load_config(str(self.write(
+            "sync_fleet: true\nfleet_profile: ../fleet-profiles/acme.yml\nprofile: ../profiles/rules.yml\n"
+        )))
+        self.assertTrue(config.sync_fleet)
+        self.assertEqual(config.fleet_profile, self.root / "fleet-profiles" / "acme.yml")
+        self.assertEqual(config.profile, self.root / "profiles" / "rules.yml")
+        self.assertFalse(load_config(str(self.write("fleet_profile: ../fleet-profiles/acme.yml\n"))).sync_fleet)
+
     def test_rejects_invalid_configs(self) -> None:
         cases = [
             ("rules: {}\n", "unknown config key"),
@@ -141,6 +189,10 @@ class ConfigTests(unittest.TestCase):
             ('pull_exceptions: "no"\n', "pull_exceptions must be true or false"),
             ("pull_exceptions: null\n", "pull_exceptions must be true or false"),
             ("exceptions_directory: []\n", "exceptions_directory must be a non-empty string"),
+            ('sync_fleet: "true"\n', "sync_fleet must be true or false"),
+            ("sync_fleet: null\n", "sync_fleet must be true or false"),
+            ("sync_fleet: 1\n", "sync_fleet must be true or false"),
+            ("fleet_profile: []\n", "fleet_profile must be a non-empty string"),
             ("telemetry:\n  fallback_index_patterns: logs-*\n", "fallback_index_patterns must be a list"),
             ("telemetry:\n  workers: 0\n", "workers must be an integer >= 1"),
             ("telemetry:\n  workers: true\n", "workers must be an integer >= 1"),

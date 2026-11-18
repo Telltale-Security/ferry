@@ -1,4 +1,4 @@
-"""Sync Elastic detection rules with Kibana.
+"""Sync Elastic detection rules and optional Fleet policies with Kibana.
 
 pull     saves new custom rules and exception lists from Kibana locally.
 push     reviews the changes that make Kibana match the local rules and profile,
@@ -28,6 +28,8 @@ from detection_tooling.cli import add_common_arguments, add_workspace_argument, 
 from detection_tooling.config import Config, load_config
 from detection_tooling.diff import describe_change
 from detection_tooling import exceptions as exception_sync
+from detection_tooling import fleet as fleet_sync
+from detection_tooling.fleet_client import fleet_client
 from detection_tooling import upstream
 from detection_tooling.elastic import (
     export_custom_rules,
@@ -63,6 +65,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     pull_parser.add_argument("--yes", action="store_true", help="add every new rule without asking")
     _add_exception_arguments(pull_parser, "pull")
+    _add_fleet_arguments(pull_parser)
 
     push_parser = commands.add_parser("push", help="review and push local detection rules to Kibana")
     push_parser.add_argument("target", nargs="?", choices=("elastic",),
@@ -93,6 +96,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="show every changed line and list item of the rules push updates",
     )
     _add_exception_arguments(push_parser, "push")
+    _add_fleet_arguments(push_parser)
     for name, description in (("update", "refresh and pin the Elastic rules"),
                               ("publish", "commit and push Elastic rules to a review branch")):
         command = commands.add_parser(name, help=description)
@@ -132,6 +136,34 @@ def _exceptions_directory(config: Config, args: argparse.Namespace) -> Path:
     if args.exceptions_directory:
         return resolve_cli_path(args.exceptions_directory)
     return config.exceptions_directory or exception_sync.default_directory(config)
+
+
+def _add_fleet_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--no-fleet", dest="fleet", action="store_false",
+        help="do not sync Fleet policies this run (overrides sync_fleet)",
+    )
+    parser.add_argument(
+        "--fleet-profile", metavar="PATH",
+        help="Fleet policy profile for this run (requires sync_fleet: true in the config)",
+    )
+
+
+def _fleet_enabled(config: Config, args: argparse.Namespace) -> bool:
+    return config.sync_fleet and getattr(args, "fleet", True)
+
+
+def _fleet_profile(config: Config, args: argparse.Namespace) -> Path:
+    value = getattr(args, "fleet_profile", None)
+    return resolve_cli_path(value) if value else fleet_sync.default_profile(config)
+
+
+def _pull_fleet(config: Config, args: argparse.Namespace) -> int:
+    path = _fleet_profile(config, args)
+    print(f"\nPulling Fleet policies from {kibana_target(config)} ...")
+    result = fleet_sync.pull_profile(fleet_client(config), path)
+    print("\n".join(result.describe()))
+    return 0
 
 
 # ---------------------------------------------------------------------------
@@ -190,10 +222,14 @@ class PushPlan:
     # In Kibana but not in the rule directories; push leaves them alone.
     unmanaged: list[Change] = field(default_factory=list)
     exceptions: exception_sync.ExceptionPlan = field(default_factory=exception_sync.ExceptionPlan)
+    fleet: Any = None
+    fleet_client: Any = field(default=None, repr=False)
+    fleet_profile: Path | None = None
 
     @property
     def is_empty(self) -> bool:
-        return not (self.create or self.update or self.enable or self.disable) and self.exceptions.is_empty
+        return (not (self.create or self.update or self.enable or self.disable)
+                and self.exceptions.is_empty and (self.fleet is None or self.fleet.is_empty))
 
 
 def _version(payload: dict[str, Any]) -> int | None:
@@ -427,6 +463,10 @@ def print_plan(
     if verbose:
         _print_section("Not pushed", plan.not_pushed, verbose, lambda change: "", color)
         _print_section("Untouched", plan.unmanaged, verbose, lambda change: f"  ({state(change.enabled)})", color)
+    if plan.fleet is not None:
+        print("\n" + paint("Fleet policies: complementary merge; local profile values win conflicts.", CYAN, color))
+        for line in plan.fleet.describe():
+            print(line)
 
 
 def render_changelog(
@@ -440,6 +480,7 @@ def render_changelog(
         print(f"Target: {kibana_target(config)}")
         print(f"Config: {config.path or '(environment / command line)'}")
         print(f"Profile: {config.profile or '(none)'}")
+        print(f"Fleet profile: {plan.fleet_profile or '(not synced)'}")
         policy = ("preserve existing Kibana attachments" if config.preserve_exceptions else
                   "use local definitions (existing attachments may be removed)")
         print(f"Exception attachments: {policy}")
@@ -480,6 +521,12 @@ def apply_plan(
 ) -> bool:
     """Change exception lists, import new and changed rules, attach exception
     lists to rules, then set enabled states. Returns success."""
+    if plan.fleet is not None:
+        print("Applying Fleet policy changes ...")
+        if not fleet_sync.apply_plan(plan.fleet_client, plan.fleet):
+            return False
+    if kibana is None:
+        return True
     by_id = {payload["rule_id"]: payload for payload in local}
     succeeded = True
     exceptions_done: list[exception_sync.ExceptionChange] = []
@@ -537,10 +584,13 @@ def apply_plan(
 
 
 def push(config: Config, args: argparse.Namespace) -> int:
-    profile = selected_profile(config)
-    rules = load_rules(config.require_rule_dirs(), use_cache=args.use_cache,
-                       cache_dir=config.workspace.rules_cache, progress=print)
-    if not rules:
+    sync_fleet = _fleet_enabled(config, args)
+    if not config.rule_dirs and not sync_fleet:
+        config.require_rule_dirs()
+    rules = (load_rules(config.rule_dirs, use_cache=args.use_cache,
+                        cache_dir=config.workspace.rules_cache, progress=print) if config.rule_dirs else [])
+    profile = selected_profile(config) if rules else None
+    if not rules and not sync_fleet:
         print("No rules to push.")
         return 0
     local = payloads(rules)
@@ -549,11 +599,12 @@ def push(config: Config, args: argparse.Namespace) -> int:
         base = {payload["rule_id"]: copy.deepcopy(payload) for payload in local}
         apply_profile(local, profile.data)
 
-    kibana = kibana_client(config)
+    kibana = kibana_client(config) if rules else None
     target = kibana_target(config)
-    print(f"Reading the rules in {target} ...")
-    remote = fetch_rules(kibana)
-    push_exceptions = config.push_exceptions and args.exceptions
+    if kibana is not None:
+        print(f"Reading the rules in {target} ...")
+    remote = fetch_rules(kibana) if kibana is not None else {}
+    push_exceptions = bool(rules) and config.push_exceptions and args.exceptions
     exception_files: dict[tuple[str, str], exception_sync.LocalList] = {}
     if push_exceptions:
         exceptions_directory = _exceptions_directory(config, args)
@@ -571,6 +622,12 @@ def push(config: Config, args: argparse.Namespace) -> int:
             kibana, exception_files, exceptions_directory, remote,
             {payload["rule_id"]: payload for payload in local if payload["rule_id"] in created},
         )
+    if sync_fleet:
+        plan.fleet_profile = _fleet_profile(config, args)
+        profile_data = fleet_sync.load_profile(plan.fleet_profile)
+        plan.fleet_client = fleet_client(config)
+        print(f"Reading Fleet policies in {target} ...")
+        plan.fleet = fleet_sync.plan_push(plan.fleet_client, profile_data)
     print()
     interactive = is_interactive()
     paged = interactive and not args.force and not plan.is_empty
@@ -745,6 +802,8 @@ WARNING_STEPS = (
 
 
 def pull(config: Config, args: argparse.Namespace) -> int:
+    if not config.rule_dirs and _fleet_enabled(config, args):
+        return _pull_fleet(config, args)
     local_rules = load_rules(config.require_rule_dirs(), use_cache=args.use_cache,
                        cache_dir=config.workspace.rules_cache, progress=print)
     local_by_id = {rule.id: rule for rule in local_rules}
@@ -797,6 +856,8 @@ def pull(config: Config, args: argparse.Namespace) -> int:
     status = _save_new_rules(selected, warnings, args.directory, config) if selected else 0
     if config.pull_exceptions and args.exceptions:
         status = max(status, _pull_exceptions(kibana, config, args))
+    if _fleet_enabled(config, args):
+        status = max(status, _pull_fleet(config, args))
     return status
 
 
@@ -861,9 +922,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
     if args.command in ("update", "publish"):
         return upstream_command(args)
+    config = load(args, elastic=False)
+    if getattr(config, "rule_dirs", ()) or not getattr(config, "sync_fleet", False):
+        config = load(args)
     if args.command == "push":
-        return push(load(args), args)
-    return pull(load(args), args)
+        return push(config, args)
+    return pull(config, args)
 
 
 if __name__ == "__main__":

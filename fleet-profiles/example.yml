@@ -1,0 +1,38 @@
+# Fleet policy profile, separate from profiles/ detection rule profiles.
+# Copy this file to your own profile, or enable sync_fleet and run sync.py pull.
+# IDs identify these resources. Existing destination policies can also match by
+# unambiguous name; package policy names are matched within their agent policies.
+schema_version: 1
+agent_policies:
+  - id: 4f975a67-a43a-4e51-a9a7-cc255d61db4b
+    name: Example Linux policy
+    namespace: default
+    description: Linux hosts managed from this Fleet profile
+    monitoring_enabled:
+      - logs
+      - metrics
+package_policies:
+  - id: d643cbb5-7978-4c2b-bd36-070dc8b93f83
+    name: example-linux-system
+    namespace: default
+    policy_ids:
+      - 4f975a67-a43a-4e51-a9a7-cc255d61db4b
+    enabled: true
+    package:
+      name: system
+      # Replace with the integration version installed in your destination.
+      version: 2.0.0
+    inputs:
+      - type: logfile
+        policy_template: system
+        enabled: true
+        streams:
+          - data_stream:
+              type: logs
+              dataset: system.auth
+            enabled: true
+            vars:
+              paths:
+                value:
+                  - /var/log/auth.log
+                type: text

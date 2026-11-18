@@ -10,3 +10,4 @@ packaging
 python-dotenv
 PyYAML
 requests
+playwright>=1.49,<2

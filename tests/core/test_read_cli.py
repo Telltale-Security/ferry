@@ -19,6 +19,7 @@ from detection_tooling.profiles import load_profile
 class Response:
     def __init__(self, body, status=200):
         self.body, self.status_code = body, status
+        self.headers = {"Content-Type": "application/json"}
 
     def json(self):
         return copy.deepcopy(self.body)
@@ -53,6 +54,9 @@ class ReadCliTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         patcher = patch("requests.request", side_effect=self.http)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        patcher = patch("requests.Session.request", side_effect=self.http)
         self.request = patcher.start()
         self.addCleanup(patcher.stop)
         patcher = patch("socket.create_connection", side_effect=AssertionError("unexpected network access"))

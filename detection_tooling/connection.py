@@ -19,6 +19,7 @@ from . import ToolError
 
 if TYPE_CHECKING:
     from .config import Config
+    from .browser_auth import BrowserOptions
 
 
 class ConnectionFailed(ToolError):
@@ -106,6 +107,7 @@ class ElasticConnection:
     verify_tls: bool = True
     ca_certs: str | Path | None = None
     timeout: float = 30.0
+    browser_auth: BrowserOptions | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         elastic, kibana = self.elasticsearch_url, self.kibana_url
@@ -134,11 +136,22 @@ class ElasticConnection:
     @classmethod
     def from_config(cls, config: Config) -> ElasticConnection:
         """Use the CLI's already-loaded configuration without reading files."""
+        browser_auth = None
+        if getattr(config, "workspace", None) is not None:
+            from .browser_auth import BrowserOptions
+
+            settings = getattr(config, "browser", None)
+            browser_auth = BrowserOptions(
+                directory=config.workspace.root / ".cache" / "browser-auth",
+                executable=getattr(settings, "executable", None),
+                timeout=getattr(settings, "timeout", 300),
+            )
         return cls(
             kibana_url=config.kibana_url, kibana_space=config.kibana_space or "default",
             elasticsearch_url=config.elasticsearch_url, cloud_id=config.cloud_id,
             api_key=config.api_key, verify_tls=not config.ignore_ssl_errors,
             ca_certs=getattr(config, "ca_certs", None),
+            browser_auth=browser_auth,
         )
 
     @classmethod

@@ -9,6 +9,7 @@ are only read from the environment.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field, replace
@@ -34,6 +35,7 @@ DEFAULT_GIT_USERNAME = "x-access-token"
 SECTIONS = {
     "kibana": ("url", "space"),
     "elasticsearch": ("url",),
+    "browser": ("executable", "timeout"),
     "upstream": ("elastic", "publish"),
     "telemetry": (
         "fallback_index_patterns", "lookback", "timestamp_field", "workers",
@@ -43,8 +45,15 @@ SECTIONS = {
 TOP_LEVEL_KEYS = (
     "rule_dirs", "pull_directory", "profile", "cloud_id", "api_key_env", "ignore_ssl_errors",
     "preserve_exceptions", "sync_exceptions", "pull_exceptions", "push_exceptions", "exceptions_directory",
+    "sync_fleet", "fleet_profile",
     *SECTIONS,
 )
+
+
+@dataclass(frozen=True)
+class BrowserConfig:
+    executable: Path | None = None
+    timeout: int = 300
 
 
 @dataclass(frozen=True)
@@ -115,6 +124,9 @@ class Config:
     pull_exceptions: bool = True
     push_exceptions: bool = True
     exceptions_directory: Path | None = None  # None: exceptions/<Kibana host>/<space>
+    sync_fleet: bool = False
+    fleet_profile: Path | None = None  # None: fleet-profiles/<Kibana host>/<space>.yml
+    browser: BrowserConfig = field(default_factory=BrowserConfig)
     telemetry: Telemetry = field(default_factory=Telemetry)
     upstream: UpstreamConfig = field(default_factory=UpstreamConfig)
 
@@ -136,6 +148,26 @@ class Config:
 def _resolve(value: str, base: Path) -> Path:
     path = Path(value).expanduser()
     return (path if path.is_absolute() else base / path).resolve()
+
+
+def _bundled_elastic_version(workspace: Workspace) -> str | None:
+    """Use the version prep packed even after config.yml has been replaced."""
+    path = workspace.bundle_manifest
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise ToolError(f"cannot read bundle manifest {path}: {exc}") from None
+    elastic = data.get("elastic") if isinstance(data, dict) else None
+    if (not isinstance(data, dict) or type(data.get("schema_version")) is not int
+            or data["schema_version"] != 1 or not isinstance(elastic, dict)
+            or not isinstance(elastic.get("branch"), str)
+            or not re.fullmatch(r"main|\d+\.\d+", elastic["branch"])
+            or not isinstance(elastic.get("commit"), str)
+            or not re.fullmatch(r"[0-9a-f]{40}", elastic["commit"])):
+        raise ToolError(f"invalid bundle manifest {path}; extract a fresh airgap.py prep bundle")
+    return None if elastic["branch"] == "main" else elastic["branch"]
 
 
 def _string(data: dict[str, Any], key: str, where: str) -> str | None:
@@ -286,7 +318,10 @@ def load_config(
         ignore_ssl = os.environ.get("IGNORE_SSL_ERRORS", "").strip().lower() in ("1", "true", "yes")
     elif not isinstance(ignore_ssl, bool):
         raise ToolError(f"{where}ignore_ssl_errors must be true or false")
-    upstream = replace(_upstream_config(data, base, where), ignore_ssl_errors=ignore_ssl,
+    upstream = _upstream_config(data, base, where)
+    if upstream.elastic_version is None:
+        upstream = replace(upstream, elastic_version=_bundled_elastic_version(effective_workspace))
+    upstream = replace(upstream, ignore_ssl_errors=ignore_ssl,
                        config_argument=config_path or None, workspace=effective_workspace,
                        elastic_root=effective_workspace.elastic_root, elastic_lock=effective_workspace.upstream_lock)
 
@@ -315,6 +350,8 @@ def load_config(
     kibana = data.get("kibana") or {}
     elasticsearch = data.get("elasticsearch") or {}
     telemetry = data.get("telemetry") or {}
+    browser = data.get("browser") or {}
+    browser_executable = _string(browser, "executable", f"{where}browser.")
 
     patterns = telemetry.get("fallback_index_patterns") or []
     if not isinstance(patterns, list) or not all(isinstance(value, str) and value.strip() for value in patterns):
@@ -334,6 +371,8 @@ def load_config(
     pull_exceptions = boolean("pull_exceptions", sync_exceptions)
     push_exceptions = boolean("push_exceptions", sync_exceptions)
     exceptions_directory = _string(data, "exceptions_directory", where)
+    sync_fleet = boolean("sync_fleet", False)
+    fleet_profile = _string(data, "fleet_profile", where)
 
     enabled_only = telemetry.get("enabled_only", False)
     if not isinstance(enabled_only, bool):
@@ -359,6 +398,12 @@ def load_config(
         pull_exceptions=pull_exceptions,
         push_exceptions=push_exceptions,
         exceptions_directory=_resolve(exceptions_directory, base) if exceptions_directory else None,
+        sync_fleet=sync_fleet,
+        fleet_profile=_resolve(fleet_profile, base) if fleet_profile else None,
+        browser=BrowserConfig(
+            executable=_resolve(browser_executable, base) if browser_executable else None,
+            timeout=_integer(browser, "timeout", f"{where}browser.", 300),
+        ),
         telemetry=Telemetry(
             fallback_index_patterns=tuple(value.strip() for value in patterns),
             lookback=_string(telemetry, "lookback", f"{where}telemetry.") or "24h",

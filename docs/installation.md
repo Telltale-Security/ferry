@@ -21,7 +21,7 @@ python validate.py rules
 ```
 
 The console command and the root script use the same implementation. Console
-subcommands are `build-profile`, `sync`, `validate` and `prep`, for example
+subcommands are `build-profile`, `sync`, `validate` and `airgap`, for example
 `detection-tooling sync push --dry-run`. The root scripts remain available.
 
 An application that only needs the library installs the base package:
@@ -49,7 +49,7 @@ The order is `--workspace PATH`, then `DETECTION_TOOLING_HOME`, then the source
 checkout when `upstream.lock` sits next to the package, then the current
 directory. The CLI alone resolves this choice. A workspace holds `config.yml`,
 `.env`, `upstream.lock`, Elastic checkouts under `external/elastic/`, caches,
-exception lists, changelogs and reports. Configured paths remain relative to
+exception lists, Fleet profiles under `fleet-profiles/`, changelogs and reports. Configured paths remain relative to
 the config file; command-line paths remain relative to the current directory.
 Library callers pass a `Workspace` or explicit paths and cache objects.
 
@@ -57,17 +57,25 @@ Library callers pass a `Workspace` or explicit paths and cache objects.
 
 - **Read-only API access:** building a profile without local rule directories
   and `validate.py telemetry --from-kibana` use the lightweight HTTP client and
-  need no Elastic checkout or SDK. The API key needs read access to Security
+  need no Elastic checkout or SDK. The user session or API key needs read access to Security
   rules in the selected Kibana space. Telemetry also needs Elasticsearch `read`
   and `view_index_metadata` on the rules' index patterns. Alert lookups through
   the library additionally need `read` on `.alerts-security.alerts-<space>`.
-- **Python 3.12.** The pinned Elastic toolchain only supports and builds with
-  Python 3.12.
-- **A Kibana API key** with Elastic Security rule privileges. Building a
-  profile and `sync.py push --dry-run` only need permission to read rules.
-  The same key is used for Elasticsearch, where telemetry checks need read
-  access to the rules' indices.
+- **Python 3.12 or newer.** The default offline wheels cover Python 3.12,
+  3.13 and 3.14.
+- **Kibana authentication:** without an API key, the tooling opens Chromium or
+  Chrome for your normal browser login, including Keycloak and MFA. If a key
+  is configured, it is tried first; SSO redirects or login HTML switch to the
+  browser session. The user or key needs the relevant Security/Fleet privileges.
+  Direct Elasticsearch telemetry still requires an API key. See [Authentication](authentication.md).
+- **A graphical desktop and Chromium/Chrome** when a new browser login is
+  needed. `airgap.py prep` includes Chromium by default for Linux targets on
+  the prep host's architecture. Existing valid sessions can be reused.
 - **`less`**, for the interactive push review and telemetry report.
+- **Fleet policy privileges**, when opting in to [Fleet sync](fleet.md): read
+  agent/integration policies and referenced settings for pull and preview, plus
+  policy write access for push. Fleet-only configurations need no Elastic
+  detection-rules checkout or SDK.
 - **Internet access for `sync.py update`**, and the first time a command needs
   an Elastic version's rules or a pin has moved: Git access to the Elastic
   repository (GitHub, or your mirror in `upstream.elastic.repository`). See
@@ -133,7 +141,7 @@ remove it (`python -m pip uninstall detection-rules detection-rules-kql
 detection-rules-kibana`): the checkout takes precedence.
 
 After installing, copy `config.example.yml` to `config.yml` and `.env.example`
-to `.env`. Set your rule directories, connection settings and API key as
+to `.env`. Set your rule directories, connection settings and optional API key as
 described in [Configuration](../README.md#configuration).
 
 ## Repository structure
@@ -143,7 +151,7 @@ detection-tooling/
 ├── build_profile.py          # capture Kibana's rule states as a profile
 ├── sync.py                   # pull | push | update | publish
 ├── validate.py               # validate.py rules | validate.py telemetry
-├── prep.py                   # bundle for air-gapped machines
+├── airgap.py                 # prepare and install air-gapped bundles
 ├── config.example.yml        # environment and upstream settings template
 ├── requirements.txt
 ├── upstream.lock             # the pinned Elastic detection-rules commit per version
@@ -185,8 +193,8 @@ All are gitignored:
 | `changelogs/` | One log per applied push |
 | `reports/telemetry/` | One report per telemetry run |
 | `exceptions/` | Exception lists pulled from Kibana, per host and space |
-| `vendor/` | Python packages bundled by `prep.py`; see [Air-gapped machines](air-gapped.md) |
-| `dist/` | Archives written by `prep.py` |
+| `vendor/` | Python packages bundled by `airgap.py prep`; see [Air-gapped machines](air-gapped.md) |
+| `dist/` | Archives written by `airgap.py prep` |
 
 ## Updating the Elastic dependency
 

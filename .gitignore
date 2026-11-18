@@ -151,6 +151,10 @@ activemq-data/
 /profiles/*
 !/profiles/example.yml
 
+# Local Fleet policy profiles and sync state
+/fleet-profiles/*
+!/fleet-profiles/example.yml
+
 # Local environment configs
 /config.yml
 /environments/

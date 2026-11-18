@@ -259,7 +259,7 @@ How the token is handled:
   value that looks like a GitHub or GitLab token is rejected, so a pasted token
   can't end up in the config. A token containing whitespace is refused before
   anything is downloaded.
-- **Air-gapped bundles don't carry it.** [`prep.py`](air-gapped.md) leaves `.env`
+- **Air-gapped bundles don't carry it.** [`airgap.py prep`](air-gapped.md) leaves `.env`
   out of the archive.
 
 `--no-push` keeps a local checkout and prints a command to push it later. The

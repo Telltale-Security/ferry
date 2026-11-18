@@ -66,13 +66,23 @@ class _ReadClient:
             yield str(self.connection.ca_certs) if self.connection.ca_certs is not None else True
 
     def _request(self, method: str, path: str, *, privilege: str, **kwargs: Any) -> dict[str, Any]:
-        if not self.connection.api_key:
-            raise AuthenticationFailed(f"no API key was supplied for {self.service}")
-        headers = {"Authorization": f"ApiKey {self.connection.api_key}", "Accept": "application/json"}
+        session = self._session
+        if self.service == "Kibana" and self.connection.browser_auth is not None and session is None:
+            from .browser_auth import kibana_session
+
+            session = kibana_session(self.connection)
+        if not self.connection.api_key and not (self.service == "Kibana" and self.connection.browser_auth is not None):
+            message = ("direct Elasticsearch requests need an Elastic API key; "
+                       "the Kibana browser session cannot authenticate them" if self.service == "Elasticsearch"
+                       else f"no API key or browser login was supplied for {self.service}")
+            raise AuthenticationFailed(message)
+        headers = {"Accept": "application/json"}
+        if self.connection.api_key:
+            headers["Authorization"] = f"ApiKey {self.connection.api_key}"
         if self.service == "Kibana":
             headers["kbn-xsrf"] = "detection-tooling"
         headers.update(kwargs.pop("headers", {}))
-        request = self._session.request if self._session is not None else requests.request
+        request = session.request if session is not None else requests.request
         response = None
         try:
             with self._verification() as verify:

@@ -11,7 +11,7 @@ requires-python = ">=3.12"
 dependencies = ["PyYAML", "requests"]
 
 [project.optional-dependencies]
-cli = ["python-dotenv", "packaging"]
+cli = ["python-dotenv", "packaging", "playwright>=1.49,<2"]
 
 [project.scripts]
 detection-tooling = "detection_tooling.cli:entrypoint"

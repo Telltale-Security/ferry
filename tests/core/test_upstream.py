@@ -615,7 +615,7 @@ class GitWorkflowTests(unittest.TestCase):
         shutil.rmtree(self.checkout)
         upstream.ensure_checkout(self.config)
         self.assertEqual(self.checked_out(), self.first_elastic)
-        # A prep.py bundle carries no Git metadata; it was checked against the lock when it was packed.
+        # An airgap.py bundle carries no Git metadata; it was checked against the lock when it was packed.
         shutil.rmtree(self.checkout / ".git")
         upstream.write_lock(self.lock, "main", self.new_elastic_commit())
         with patch.object(upstream, "fetch_elastic") as fetch:
@@ -636,7 +636,7 @@ class GitWorkflowTests(unittest.TestCase):
 
     def test_a_failed_fetch_keeps_the_previous_checkout(self):
         upstream.write_lock(self.lock, "main", "0" * 40)
-        with self.assertRaisesRegex(ToolError, "(?s)fetching a commit by its ID.*prep.py bundle"):
+        with self.assertRaisesRegex(ToolError, r"(?s)fetching a commit by its ID.*airgap\.py bundle"):
             upstream.ensure_checkout(self.config)
         self.assertEqual(self.checked_out(), self.first_elastic)
         self.assert_no_staging_left()

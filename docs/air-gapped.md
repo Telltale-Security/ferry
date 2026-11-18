@@ -1,24 +1,31 @@
 # Air-gapped machines
 
-`prep.py` packs the tooling, the latest Elastic rules and every Python
-package the scripts need into one archive. Copy the archive to a machine
-without internet access and install it there without a network.
+`airgap.py` handles both sides of an offline installation: `prep` packs the
+tooling, the latest Elastic rules and every Python package the scripts need
+into one archive; `setup` installs the extracted bundle without a network.
 
 A bundle carries one Elastic version: the one in the config you make it with.
 Elastic versions need different Python packages, so make one bundle per
-version, for example `python prep.py --config environments/acme.yml` for an
-environment on 9.2 and `python prep.py --config environments/lab.yml` for one
+version, for example `python airgap.py prep --config environments/acme.yml` for an
+environment on 9.2 and `python airgap.py prep --config environments/lab.yml` for one
 on 9.5.
+
+Prep records the selected Elastic branch and commit in `airgap.json` inside the
+archive. A config without `upstream.elastic.version` uses that bundled version,
+including when you replace `config.yml` with `config.example.yml`. An explicit
+version in a config still takes precedence. Keep `airgap.json` with the bundle;
+replacing a config does not require changing `upstream.lock`.
 
 - [Prepare the bundle](#prepare-the-bundle)
 - [Install on the air-gapped machine](#install-on-the-air-gapped-machine)
+- [Repair an older bundle selecting main](#repair-an-older-bundle-selecting-main)
 
 ## Prepare the bundle
 
 On a machine with internet access, with the virtualenv active:
 
 ```bash
-python prep.py
+python airgap.py prep
 ```
 
 It runs these steps and stops at the first failure:
@@ -35,8 +42,13 @@ It runs these steps and stops at the first failure:
    it: `requirements.txt` plus the packages the bundled Elastic version declares
    in its `pyproject.toml` files. Elastic's library and its KQL and Kibana
    packages aren't wheels: the scripts load them from the bundled checkout.
-4. **Test:** installs from `vendor/` into a temporary virtualenv without a
-   package index, checks the dependencies and imports the scripts. This step is
+   Chromium is also downloaded into `vendor/browsers` for interactive login.
+   Use `--no-browser` to omit it when the target already has Chromium/Chrome or
+   only uses API-key access without an SSO proxy. Bundled Chromium must match
+   the prep host's Linux architecture.
+4. **Test:** runs the same setup procedure used on the target machine, installing
+   from `vendor/` into a temporary virtualenv, checking the dependencies and
+   importing the scripts. This step is
    skipped when this machine's Python isn't one of the target versions.
 5. **Archive:** writes `dist/detection-tooling-<date>-<time>.tar.gz`. Use
    `--output` to write it somewhere else, such as removable media.
@@ -44,7 +56,7 @@ It runs these steps and stops at the first failure:
 ### What the archive contains
 
 Everything in the checkout, including `upstream.lock`, the bundled version's
-Elastic checkout, `rules/`, `exceptions/`, `profiles/`, `config.yml`,
+Elastic checkout, `airgap.json`, `rules/`, `exceptions/`, `profiles/`, `fleet-profiles/`, `config.yml`,
 `environments/` and `vendor/`, except:
 
 | Left out | Why |
@@ -58,6 +70,17 @@ Elastic checkout, `rules/`, `exceptions/`, `profiles/`, `config.yml`,
 | `changelogs/`, `reports/` | This machine's push logs and telemetry reports. |
 | `dist/` | Earlier archives. |
 
+[Fleet sync](fleet.md) profiles and their local sync baselines are included.
+Fleet integration packages are separate Elastic assets: install the required
+versions on the destination stack before pushing policies. They are not part
+of the Python wheel bundle.
+
+Browser login sessions and browser profiles are kept under `.cache/browser-auth/`
+and are excluded from the archive. Each user signs in on the target machine.
+The target needs a graphical desktop and the OS libraries required by Chromium;
+Python wheels do not contain those system libraries. A configured or installed
+Chromium/Chrome can be used instead of the bundled browser.
+
 ### Target machine
 
 By default the wheels cover CPython 3.12, 3.13 and 3.14 on x86_64 Linux with
@@ -66,36 +89,65 @@ Check the air-gapped machine with `python3 --version` and `uname -m`. For
 another target, repeat `--python-version` and `--platform`:
 
 ```bash
-python prep.py --python-version 3.12 --platform manylinux2014_aarch64 --platform manylinux_2_17_aarch64
+python airgap.py prep --no-browser --python-version 3.12 --platform manylinux2014_aarch64 --platform manylinux_2_17_aarch64
 ```
 
 Updating and publishing need the Git checkout, so run `sync.py update` and
-`sync.py publish` on the machine where you ran `prep.py`.
+`sync.py publish` on the machine where you ran `airgap.py prep`.
 
 ## Install on the air-gapped machine
 
 ```bash
 tar -xzf detection-tooling-<date>-<time>.tar.gz
 cd detection-tooling
-python3 -m venv .venv
-.venv/bin/pip install --no-index --find-links vendor/wheels -r vendor/requirements.txt
+python3 airgap.py setup
+source .venv/bin/activate
 ```
 
-`--no-index` makes pip install only from `vendor/wheels`, never from the
-network. Then create `.env` with that environment's API key, and check that
-the config points at the local Kibana. The interactive `sync.py push` review
-also needs `less`.
+Setup starts using only Python's standard library, so pip, PyYAML and the
+other project packages need not be installed first. It creates `.venv` with
+`--without-pip`, avoiding the `ensurepip` dependency shipped separately in
+Debian/Ubuntu's `python3-venv` package. Python's `venv` module itself must be
+present.
 
-If `python3 -m venv` reports that `ensurepip` is not available (Debian and
-Ubuntu ship it separately in `python3-venv`), create the virtualenv without pip
-and run pip from the bundled wheel:
+If `.venv` already exists, setup reuses it, including a partially created
+environment from a failed attempt. It checks pip inside that environment:
+when available, it uses it; otherwise, it runs pip directly from a compatible
+bundled wheel. It installs pip and the project packages with `--no-index`
+and `--only-binary=:all:` from `vendor/wheels`, then checks the installed
+dependencies. Pip's user settings and environment variables are ignored.
+Running setup again is supported; it does not replace `.env` or your configs.
 
-```bash
-python3 -m venv --without-pip .venv
-pip_wheel=$(echo vendor/wheels/pip-*.whl)
-.venv/bin/python "$pip_wheel/pip" install --no-index --find-links vendor/wheels pip -r vendor/requirements.txt
-```
+Check that the config points at the local Kibana. Leave the API key empty to
+sign in interactively, or set it in `.env` for API access. A proxy login
+redirect activates browser login even with a key configured. See
+[Authentication](authentication.md). The interactive `sync.py push` review also needs
+`less`. Use `--workspace PATH` to set up a bundle outside the default workspace.
 
-To update, rerun `prep.py`, extract the new archive into a new directory and
+To update, rerun `airgap.py prep`, extract the new archive into a new directory and
 move `.env`, plus any files written on the air-gapped machine that you want to
 keep, across from the old one.
+
+## Repair an older bundle selecting main
+
+If `sync.py pull` reports `upstream.lock pins no Elastic main rules yet`, the
+effective config has no Elastic version and the older bundle has no manifest.
+Check the checkout that was actually packed:
+
+```bash
+ls -d external/elastic/detection-rules-*
+```
+
+Set `upstream.elastic.version` in the config used by the command to that
+checkout's version. For `detection-rules-9.2`, merge this into its existing
+`upstream` section:
+
+```yaml
+upstream:
+  elastic:
+    version: "9.2"
+```
+
+Then run `python sync.py pull --config config.yml`, or select your environment's
+config instead. The existing pin and bundled checkout are sufficient; an
+upstream update needs Internet access and is unnecessary for this repair.

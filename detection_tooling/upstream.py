@@ -240,7 +240,7 @@ def config_option(config: UpstreamConfig) -> str:
 def checkout_revision(config: UpstreamConfig) -> str | None:
     """The commit checked out for the config's Elastic version, or None when it has no Git metadata.
 
-    A prep.py bundle has none; prep.py made sure it was the pinned commit before packing it.
+    An airgap.py bundle has none; prep verified its pinned commit before packing it.
     """
     directory = config.elastic_directory
     # Without its own .git, Git would answer for the tooling repository instead.
@@ -324,7 +324,7 @@ def ensure_checkout(config: UpstreamConfig) -> Path:
         raise ToolError(f"{config.elastic_lock.name} pins no Elastic {branch} rules yet; run "
                         f"python sync.py update elastic{config_option(config)} to pin the newest ones")
     if (directory / "detection_rules").is_dir() and not (directory / ".git").exists():
-        return directory  # a prep.py bundle, checked against the lock when it was packed
+        return directory  # an airgap.py bundle, checked against the lock when it was packed
     if reusable_revision(config) == commit:
         return directory
     check_local_paths(config)
@@ -336,7 +336,7 @@ def ensure_checkout(config: UpstreamConfig) -> Path:
             fetch_elastic(config, checkout, commit)
             swap_in(checkout, directory)
     except ToolError as exc:
-        raise ToolError(f"{exc}\nOn a machine without network access, use a prep.py bundle made with this "
+        raise ToolError(f"{exc}\nOn a machine without network access, use an airgap.py bundle made with this "
                         "config: it carries this Elastic version.") from None
     return directory
 
@@ -469,7 +469,7 @@ def check_sources(config: UpstreamConfig) -> str:
     # The commit message names the revision, so it must be known and the files must match it.
     revision = checkout_revision(config)
     if not revision:
-        raise ToolError(f"the Elastic checkout {config.elastic_directory} has no Git metadata (a prep.py "
+        raise ToolError(f"the Elastic checkout {config.elastic_directory} has no Git metadata (an airgap.py "
                         "bundle?), so its revision is unknown; publish from the machine that made the bundle")
     check_unmodified(config, "refusing to publish an untracked snapshot")
     for name in ELASTIC_RULE_DIRS:

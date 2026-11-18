@@ -21,6 +21,7 @@ library. Each Elastic version your configs use gets its own checkout in
 - [Profiles](docs/profiles.md): choosing and tuning rules per environment
 - [Commands](docs/commands.md): every command and option in detail
 - [Exceptions](docs/exceptions.md): keeping rule exception lists in Git
+- [Fleet policies](docs/fleet.md): optional complementary sync of agent and integration policies
 - [Upstream updates](docs/upstream-updates.md): updating and pinning Elastic rules and publishing a review branch
 - [Air-gapped machines](docs/air-gapped.md): bundling the tooling and its dependencies for a machine without internet access
 - [Library API](docs/library.md): using profiles, lightweight clients and telemetry in applications
@@ -37,12 +38,13 @@ library. Each Elastic version your configs use gets its own checkout in
 | `sync.py publish` | Publishes the pinned Elastic rules to a review branch. | [Upstream updates](docs/upstream-updates.md#publish-a-review-branch) |
 | `validate.py rules` | Runs Elastic's schema and query validators on every rule and lists every file that fails | [Commands](docs/commands.md#validatepy-rules) |
 | `validate.py telemetry` | Checks that each enabled rule's required fields are mapped and present in recent data | [Commands](docs/commands.md#validatepy-telemetry) |
-| `prep.py` | Updates Elastic rules, then packs the project and its Python packages into a `.tar.gz` for a machine without internet access. | [Air-gapped machines](docs/air-gapped.md) |
+| `airgap.py` | Prepares an offline bundle with `prep` and installs it with `setup`, automatically bootstrapping pip when needed. | [Air-gapped machines](docs/air-gapped.md) |
 
-Two things tie the tools together:
+The tools share per-environment configuration:
 
 - **Profiles** say which rules to enable and how to tune them in one environment. They're applied when rules are pushed, so rule files never change. See [Profiles](docs/profiles.md).
 - **Exception sync:** pull and push keep the exception lists attached to rules in sync with local YAML files, for custom and Elastic prebuilt rules. See [Exceptions](docs/exceptions.md).
+- **Fleet sync:** opt in with `sync_fleet: true` to pull and push agent and integration policies using a separate `fleet-profiles/` profile. Push merges settings and preserves unrelated remote configuration; local values win conflicts. See [Fleet policies](docs/fleet.md).
 
 ## Configuration
 
@@ -67,8 +69,10 @@ The config file holds:
 | `kibana.url`, `kibana.space` | The Kibana and space to sync with |
 | `elasticsearch.url` or `cloud_id` | Elasticsearch for telemetry checks, or an Elastic Cloud deployment |
 | `api_key_env` | Name of the environment variable that holds this environment's API key |
+| `browser.executable`, `browser.timeout` | Optional browser path and login timeout; see [Authentication](docs/authentication.md) |
 | `ignore_ssl_errors` | Skip TLS certificate verification for Kibana, Elasticsearch and the HTTPS rules repository that publishing pushes to; the `IGNORE_SSL_ERRORS` environment variable sets it too. See [Certificate errors](docs/upstream-updates.md#certificate-errors) |
 | `preserve_exceptions`, `sync_exceptions`, `exceptions_directory` | Exception handling; see [Exceptions](docs/exceptions.md#settings) |
+| `sync_fleet`, `fleet_profile` | Fleet policy sync, disabled by default, with a separate profile under `fleet-profiles/`; see [Fleet policies](docs/fleet.md) |
 | `telemetry` | Defaults for `validate.py telemetry` |
 | `upstream.elastic` | Your Elastic Stack `version`, which selects the Elastic rules and library this config uses, and the `repository` to download them from, such as an internal mirror; see [Choosing the Elastic version](docs/upstream-updates.md#choosing-the-elastic-version) |
 | `upstream.publish` | The rules repository, branch and directories that `--publish` writes to, and `token_env`, the variable holding a Git token for an HTTPS repository; see [Authenticating](docs/upstream-updates.md#authenticating-to-the-rules-repository) |
@@ -78,8 +82,11 @@ Paths in the file are relative to the config file.
 
 ### Set outside the config file
 
-The API key never goes in the config file. Copy the environment template and
-set `ELASTIC_API_KEY` to your base64-encoded API key:
+Copy the environment template. Leave `ELASTIC_API_KEY` empty to sign in to
+Kibana interactively, or set your base64-encoded API key for API access.
+If a proxy redirects a keyed request to SSO, the tooling switches to browser
+login automatically. See [Authentication](docs/authentication.md).
+The API key never goes in the config file:
 
 ```bash
 cp .env.example .env
@@ -93,7 +100,7 @@ add a matching variable to `.env`.
 
 | Variable | Purpose |
 |---|---|
-| `ELASTIC_API_KEY` | API key for Kibana and Elasticsearch. Set `api_key_env` in the config to use another variable per environment. |
+| `ELASTIC_API_KEY` | Optional for Kibana: unset opens browser login when needed. Required for direct Elasticsearch telemetry. Set `api_key_env` to select another variable per environment. |
 | `GIT_PAT` | Optional personal access token for the HTTPS rules repository that `--publish` and `sync.py publish` push to. Set `upstream.publish.token_env` to use another variable per environment. See [Authenticating](docs/upstream-updates.md#authenticating-to-the-rules-repository). |
 | `KIBANA_URL`, `KIBANA_SPACE`, `ELASTICSEARCH_URL`, `ELASTIC_CLOUD_ID`, `IGNORE_SSL_ERRORS` | Fallbacks, used only when the config file leaves the matching setting out |
 | `NO_COLOR` | Turn off colored output |
@@ -105,8 +112,8 @@ leftover variable. The API key needs Elastic Security rule privileges; see
 
 ## Quickstart
 
-You need Python 3.12 and a Kibana API key with Elastic Security rule
-privileges. See [Installation](docs/installation.md) for details and
+You need Python 3.12 or newer and a Kibana user session or API key with
+Elastic Security rule privileges. See [Installation](docs/installation.md) for details and
 troubleshooting.
 
 1. **Install** the tooling:
@@ -130,7 +137,8 @@ troubleshooting.
 2. **Configure** it as described [above](#configuration): copy
    `config.example.yml` to `config.yml` and `.env.example` to `.env`, then
    set your Elastic version (`upstream.elastic.version`), rule directories,
-   connection settings and API key.
+   connection settings, and optionally an API key. Without one, a browser
+   window opens for your normal Kibana/Keycloak login.
 
 3. **Try it.** These commands don't change anything in Kibana:
 

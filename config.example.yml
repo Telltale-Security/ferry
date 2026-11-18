@@ -21,6 +21,15 @@ pull_directory: ./rules/pulled
 # Profile used when --profile is not given.
 profile: profiles/example.yml
 
+# Sync Fleet agent and integration policies alongside rules (default: false).
+# Push merges with existing configuration; local Fleet profile values win
+# conflicts. Unrelated policies, integrations and agent assignments are kept.
+sync_fleet: false
+# Separate from the rule profile. Paths are relative to this config file.
+# Default: fleet-profiles/<Kibana host>/<space>.yml in the workspace.
+# fleet_profile: fleet-profiles/acme.yml
+# For a Fleet-only environment, set rule_dirs: [] and omit the rule profile.
+
 # Keep existing Kibana rule exception attachments when pushing (default: true).
 # Set false to use local exceptions_list references instead; omitted or empty
 # local references will detach existing exception lists from updated rules.
@@ -52,6 +61,12 @@ sync_exceptions: true
 # Name of the environment variable holding this environment's API key
 # (default: ELASTIC_API_KEY). Keys are never stored in this file.
 # api_key_env: ACME_ELASTIC_API_KEY
+
+# Without an API key, sign in to Kibana in an interactive browser window.
+# An API key also falls back to browser login when a proxy redirects to SSO.
+# browser:
+#   executable: /usr/bin/chromium  # optional; bundled/system Chromium is detected
+#   timeout: 300                  # seconds to finish login, including MFA
 
 # Skip TLS certificate verification for Kibana, Elasticsearch and the HTTPS rules
 # repository that `sync.py publish` pushes to (see upstream.publish below). Only
@@ -91,8 +106,9 @@ upstream:
     # config uses (branches are named like the version, e.g. 9.5). Configs for
     # different versions can coexist; each version needs its own virtualenv, as
     # its Python packages differ. Quote it: an unquoted 9.5 is a number, and 9.10
-    # would become 9.1. Unset, the config follows upstream's default branch (main),
-    # the development version, which can be ahead of your stack.
+    # would become 9.1. In an airgap.py bundle, unset uses the version recorded
+    # in airgap.json. Else it follows upstream's default branch (main), the
+    # development version, which can be ahead of your stack.
     # version: "9.5"
   publish:
     # Placeholder: set the clone URL of your separate deployment rules repository.

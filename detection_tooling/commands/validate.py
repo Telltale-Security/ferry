@@ -130,6 +130,9 @@ def _check_telemetry(config: Config, args: argparse.Namespace) -> int:
     from detection_tooling.telemetry_cache import MappingCache
     from detection_tooling.telemetry_report import present_telemetry_report
 
+    # This command searches Elasticsearch directly. Check before starting a
+    # Kibana browser login that would not authenticate those searches.
+    config.require_api_key()
     started = time.perf_counter()
     profile = None
     connection = read_connection(config)

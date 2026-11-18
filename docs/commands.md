@@ -6,7 +6,7 @@
 - [`sync.py update` and `sync.py publish`](upstream-updates.md)
 - [`validate.py rules`](#validatepy-rules)
 - [`validate.py telemetry`](#validatepy-telemetry)
-- [`prep.py`](air-gapped.md)
+- [`airgap.py prep` and `airgap.py setup`](air-gapped.md)
 - [Rule cache](#rule-cache)
 
 `build_profile.py` is described in
@@ -72,6 +72,8 @@ fallback.
 
 Pull also brings the local exception files up to date; see
 [Exceptions](exceptions.md).
+With `sync_fleet: true`, it also saves Fleet agent and integration policies to
+the separate Fleet profile while preserving local edits; see [Fleet policies](fleet.md).
 
 | Option | Effect |
 |---|---|
@@ -79,6 +81,8 @@ Pull also brings the local exception files up to date; see
 | `--yes` | Add every new rule without asking |
 | `--no-exceptions` | Don't pull exception lists this run |
 | `--exceptions-directory PATH` | Use another exception directory this run |
+| `--no-fleet` | Skip Fleet sync this run |
+| `--fleet-profile PATH` | Use another Fleet profile this run; requires `sync_fleet: true` |
 
 ## `sync.py push`
 
@@ -103,11 +107,19 @@ python sync.py push --dry-run --verbose --diff > preview.txt
 | `--changelog-dir PATH` | Where applied-run logs go (default: `changelogs/`) |
 | `--no-exceptions` | Don't push exception lists this run |
 | `--exceptions-directory PATH` | Use another exception directory this run |
+| `--no-fleet` | Skip Fleet sync this run |
+| `--fleet-profile PATH` | Use another Fleet profile this run; requires `sync_fleet: true` |
 
 `--config`, `--profile`, `--rules-dir` and `--no-cache` also apply. The optional
 `elastic` positional argument is accepted for compatibility with existing
 scripts; `sync.py push` has the same behavior as `sync.py push`.
 Use `sync.py publish` for Git review-branch publication.
+
+With `sync_fleet: true`, the same review and confirmation includes agent and
+integration policy changes. Fleet push merges local settings into the existing
+configuration, preserving unrelated resources and giving local values
+precedence in conflicts. See [Fleet policies](fleet.md) for the profile format,
+dependency checks and Fleet-only environments.
 
 ### Reviewing
 

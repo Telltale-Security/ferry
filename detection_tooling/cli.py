@@ -71,7 +71,6 @@ def read_connection(config: Config):
     """Adapt CLI settings to a read client and retain concise configuration errors."""
     from .connection import ElasticConnection
 
-    config.require_api_key()
     try:
         return ElasticConnection.from_config(config)
     except ValueError as exc:
@@ -104,10 +103,12 @@ def console_main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="detection-tooling")
     add_workspace_argument(parser)
     parser.add_argument("--version", action="version", version=__version__)
-    parser.add_argument("command", choices=("build-profile", "sync", "validate", "prep"))
+    parser.add_argument("command", choices=("build-profile", "sync", "validate", "airgap"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
     args = parser.parse_args(arguments)
     command = import_module(f"detection_tooling.commands.{args.command.replace('-', '_')}")
+    if args.command == "airgap":
+        return command.main(["--workspace", str(workspace_for(args).root), *args.arguments])
     return command.main(args.arguments)
 
 
@@ -130,6 +131,9 @@ def run(main: Callable[[Sequence[str] | None], int | None], argv: Sequence[str] 
         print("\nCancelled.", file=sys.stderr)
         code = 130
     finally:
+        from .browser_auth import close_browser_sessions
+
+        close_browser_sessions()
         _ACTIVE_WORKSPACE.reset(token)
     sys.exit(code or 0)
 

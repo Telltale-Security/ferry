@@ -6,6 +6,8 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
+BUNDLE_MANIFEST = "airgap.json"
+
 
 @dataclass(frozen=True)
 class Workspace:
@@ -39,6 +41,10 @@ class Workspace:
     @property
     def upstream_lock(self) -> Path:
         return self.root / "upstream.lock"
+
+    @property
+    def bundle_manifest(self) -> Path:
+        return self.root / BUNDLE_MANIFEST
 
     @property
     def rules_cache(self) -> Path:

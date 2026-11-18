@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -32,17 +33,30 @@ def kibana_target(config: Config) -> str:
 def kibana_client(config: Config) -> Any:
     if not (config.kibana_url or config.cloud_id):
         raise ToolError("no Kibana URL; set kibana.url in the config file or KIBANA_URL")
-    api_key = config.require_api_key()
+    api_key = config.api_key
     from detection_rules.misc import get_kibana_client
 
-    return get_kibana_client(
+    from .connection import ElasticConnection
+    from .browser_auth import kibana_session
+
+    try:
+        connection = ElasticConnection.from_config(config)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    client = get_kibana_client(
         api_key=api_key,
-        # Kibana rejects a cloud ID that does not match an explicit URL.
-        cloud_id=None if config.kibana_url else config.cloud_id,
-        kibana_url=config.kibana_url,
+        # Decode Cloud IDs locally. Without an API key, the SDK otherwise
+        # constructs an unauthenticated Elasticsearch client during startup.
+        cloud_id=None,
+        kibana_url=connection.kibana_url,
         space=config.kibana_space,
         ignore_ssl_errors=config.ignore_ssl_errors,
     )
+    session = kibana_session(connection)
+    session.headers.update(client.session.headers)
+    client.session.close()
+    client.session = session
+    return client
 
 
 def elasticsearch_client(config: Config, *, timeout: int) -> Any:
@@ -109,22 +123,84 @@ def fetch_enabled_rules(kibana: Any) -> list[dict[str, Any]]:
 
 
 def export_custom_rules(kibana: Any) -> list[dict[str, Any]]:
-    """Export custom (non-prebuilt) rules in import format."""
-    from detection_rules.utils import CUSTOM_RULES_KQL
-    from kibana import RuleResource
+    """Read the raw NDJSON export, including an empty custom-rule selection.
 
+    The upstream SDK decodes every split line, including blank lines returned
+    by Kibana when no custom rules match. Parse here so rules, exception lists,
+    connectors and the export summary are handled separately.
+    """
+    query = 'alert.attributes.params.ruleSource.type: "internal" or alert.attributes.params.immutable: false'
     try:
         with kibana:
-            results = RuleResource.bulk_export(query=CUSTOM_RULES_KQL)
+            response = kibana.post(
+                "/api/detection_engine/rules/_bulk_action",
+                data={"action": "export", "query": query},
+                raw=True, error=False, verbose=False, allow_redirects=False, timeout=60,
+            )
+    except ToolError:
+        raise
     except Exception as exc:
-        raise ToolError(f"could not export custom rules from Kibana: {exc}") from exc
-    if not results:
-        return []
-    # The export ends with a summary record.
-    summary = results[-1]
-    if isinstance(summary, dict) and "exported_rules_count" in summary:
-        results = results[: summary["exported_rules_count"]]
-    return [dict(result) for result in results]
+        raise ToolError(f"could not export custom rules from Kibana ({type(exc).__name__}); "
+                        "check kibana.url, the selected space and connectivity") from None
+    if response is None:
+        raise ToolError("could not export custom rules from Kibana: empty HTTP response; "
+                        "check kibana.url, the selected space and any reverse proxy")
+    try:
+        status = response.status_code
+        if status != 200:
+            hint = ("check the API key and its Security rule export privileges" if status in (401, 403) else
+                    "check kibana.url, the selected space and any reverse proxy")
+            raise ToolError(f"could not export custom rules from Kibana: HTTP {status}; {hint}")
+        content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        text = response.text
+        if "html" in content_type or text.lstrip().startswith("<"):
+            raise ToolError("could not export custom rules from Kibana: HTTP 200 returned HTML instead of NDJSON; "
+                            "check kibana.url and reverse-proxy authentication or redirects")
+        rules: dict[str, dict[str, Any]] = {}
+        summary = None
+        attachments = 0
+        for number, line in enumerate(text.splitlines(), start=1):
+            if not line.strip():
+                continue
+            try:
+                item = json.loads(line)
+            except ValueError:
+                raise ToolError(f"could not export custom rules from Kibana: invalid NDJSON at line {number} "
+                                "(HTTP 200); check the endpoint or proxy response") from None
+            if not isinstance(item, dict):
+                raise ToolError(f"could not export custom rules from Kibana: non-object export record at line {number}")
+            if "rule_id" in item:
+                rule_id = item["rule_id"]
+                if not isinstance(rule_id, str) or not rule_id.strip() or rule_id in rules:
+                    raise ToolError("could not export custom rules from Kibana: missing or duplicate rule identity")
+                rules[rule_id] = item
+            elif "exported_rules_count" in item or "exported_count" in item:
+                if summary is not None:
+                    raise ToolError("could not export custom rules from Kibana: duplicate export summary")
+                summary = item
+            elif ("list_id" in item or "item_id" in item
+                  or (item.get("type") == "action" and "attributes" in item)):
+                attachments += 1
+                continue  # Exception lists/items and connectors have their own sync path.
+            else:
+                raise ToolError(f"could not export custom rules from Kibana: unexpected export record at line {number}")
+        if summary is not None:
+            count = summary.get("exported_rules_count")
+            if "exported_rules_count" in summary and (type(count) is not int or count != len(rules)):
+                raise ToolError("could not export custom rules from Kibana: incomplete export (rule count does not match summary)")
+            if "exported_count" in summary:
+                total = summary["exported_count"]
+                if (type(total) is not int or total < 0
+                        or (count is None and total != len(rules) + attachments)):
+                    raise ToolError("could not export custom rules from Kibana: incomplete export (invalid export count)")
+            if summary.get("missing_rules_count") or summary.get("missing_rules"):
+                raise ToolError("could not export custom rules from Kibana: incomplete export (Kibana reported missing rules)")
+        elif not rules and "ndjson" not in content_type:
+            raise ToolError("could not export custom rules from Kibana: empty response without an NDJSON export; "
+                            "check kibana.url, the selected space and any reverse proxy")
+        return list(rules.values())
+    finally:
+        response.close()
 
 
 EXCEPTION_ITEMS_PAGE_SIZE = 1000

@@ -270,8 +270,8 @@ class BuildProfileCommandTests(unittest.TestCase):
             build_profile.main(["--output", str(self.output), *arguments])
 
         request.assert_called_once()
-        self.assertEqual(request.call_args.kwargs["method"], "GET")
-        self.assertEqual(request.call_args.kwargs["url"],
+        self.assertEqual(request.call_args.args[0], "GET")
+        self.assertEqual(request.call_args.args[1],
                          "https://kibana.example/s/customer/api/detection_engine/rules/_find")
         profile = load_profile(self.output)
         apply_profile(rule_data, profile.data)
