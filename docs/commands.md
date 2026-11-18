@@ -93,6 +93,7 @@ change first and only applies it after you confirm.
 python sync.py push            # review, then choose y / n / r
 python sync.py push --dry-run  # review only, with no apply prompt
 python sync.py push --all      # also push the rules the profile disables
+python sync.py push --create-missing  # also create new rules, disabled unless the profile enables them
 python sync.py push --force    # apply without the viewer or confirmation
 python sync.py push --dry-run --verbose --diff > preview.txt
 ```
@@ -102,6 +103,8 @@ python sync.py push --dry-run --verbose --diff > preview.txt
 | `--dry-run` | Show the changes without offering to apply them |
 | `--force` | Apply without the viewer or confirmation, for unattended runs |
 | `--all` | Push every local rule; the ones the profile disables are pushed disabled |
+| `--create-missing` | Create every local rule that is missing from Kibana, disabled unless the profile enables it; sets `create_missing: true` for this run |
+| `--no-create-missing` | Only create the missing rules the profile enables, overriding `create_missing: true` |
 | `-v`, `--verbose` | List every rule instead of the first 20 per section |
 | `--diff` | Show every changed line and list item of updated rules |
 | `--changelog-dir PATH` | Where applied-run logs go (default: `changelogs/`) |
@@ -143,6 +146,7 @@ prompting. `--force` explicitly applies changes in unattended runs.
 
 - **By default:** only the rules the profile enables are created or updated. Rules the profile disables aren't pushed, but if they already exist in Kibana and are enabled there, they're disabled.
 - **With `--all`:** every rule in the rule directories is created or updated. The profile still decides which are enabled; the rest are pushed disabled.
+- **With `--create-missing` or `create_missing: true`:** every rule in the rule directories that isn't in Kibana is created as well. A new rule is enabled only if the profile enables it, through its `defaults`, a match entry or a per-rule override. Its rule file's own `enabled` value doesn't count, and neither does leaving it out, which otherwise counts as enabled. Existing rules are pushed as usual. Combined with `--all`, every rule is pushed and new rules follow the same rule.
 - **Never deleted:** push never deletes rules. Kibana rules that aren't in the rule directories are left alone.
 
 ### The overview
@@ -166,7 +170,7 @@ Pushing the rules the profile enables (--all pushes every rule)
 | Update | Rules whose Kibana copy differs from the local rule with the profile applied |
 | Enable, Disable | Rules whose enabled state in Kibana differs from the profile's; a rule can also be in Update |
 | Unchanged | Rules that already match |
-| Not pushed | Rules the profile disables that aren't in Kibana (`--all` creates them disabled) |
+| Not pushed | Rules the profile disables that aren't in Kibana (`--all` or `--create-missing` creates them disabled) |
 | Untouched | Kibana rules that aren't in the rule directories |
 | Exceptions | Exception list changes; see [Exceptions](exceptions.md) |
 

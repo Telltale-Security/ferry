@@ -82,19 +82,21 @@ result = build_profile_from_states(
     catalog=snapshot,
     name="Production",
     local_ids=local_rules_by_id,
-    disable_missing=False,
     group=True,
 )
 profile_data = result.data
 ```
 
 `build_profile_from_states(states, *, catalog, base=None, name,
-local_ids=(), disable_missing=False, group=True)` performs no I/O, prints
+local_ids=(), disable_missing=True, group=True)` performs no I/O, prints
 nothing and leaves all inputs unchanged. `base` is profile data or a `Profile`;
 existing tuning is retained. Catalog values are rule payloads keyed by ID.
 Merge authoritative local definitions into the catalog after the remote
-snapshot if they differ. With `disable_missing=True`, local-only rules receive
-explicit disabled states. Without grouping, captured states remain explicit.
+snapshot if they differ. Local-only rules, the local IDs absent from `states`,
+receive explicit disabled states, as the remote side doesn't run them. With
+`disable_missing=False` they keep the state their payload and `base` give
+them; a payload without `enabled` counts as enabled. Without grouping,
+captured states remain explicit.
 
 `BuildResult` holds `data`, the generated `default`, `matches`,
 `exception_count`, `captured_count`, `enabled_count`, `disabled_count`,

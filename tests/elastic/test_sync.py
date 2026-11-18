@@ -136,6 +136,38 @@ class PlanPushTests(unittest.TestCase):
         self.assertEqual(self.ids(plan.disable), ["disable-me"])
         self.assertEqual(plan.not_pushed, [])
 
+    def test_create_missing_creates_new_rules_in_their_payload_state(self):
+        plan = sync.plan_push(self.local, self.remote, push_all=False, create_missing=True)
+
+        self.assertEqual([(change.rule_id, change.enabled) for change in plan.create],
+                         [("new-off", False), ("new-on", True)])
+        self.assertEqual(plan.not_pushed, [])
+        # Existing rules are planned exactly as without the option.
+        default = sync.plan_push(self.local, self.remote, push_all=False)
+        for section in ("update", "enable", "disable", "unmanaged"):
+            self.assertEqual(self.ids(getattr(plan, section)), self.ids(getattr(default, section)))
+        self.assertEqual(plan.unchanged, default.unchanged)
+
+    def test_profile_assigned_states_ignore_the_rule_files(self):
+        local = [
+            local_rule("linux"),
+            local_rule("linux-off", enabled=False),
+            local_rule("mac", tags=["OS: macOS"]),
+            local_rule("mac-on", tags=["OS: macOS"], enabled=True),
+            local_rule("pinned", tags=["OS: macOS"]),
+        ]
+        profile = {
+            "match": [{"where": {"tags_contain_any": ["OS: Linux"]}, "set": {"enabled": True}}],
+            "rules": {"pinned": {"enabled": True}},
+        }
+        self.assertEqual(sync.profile_assigned_states(local, profile),
+                         {"linux": True, "linux-off": True, "mac": False, "mac-on": False, "pinned": True})
+        self.assertEqual(sync.profile_assigned_states(local, {"defaults": {"enabled": True}}),
+                         dict.fromkeys(("linux", "linux-off", "mac", "mac-on", "pinned"), True))
+        self.assertEqual(sync.profile_assigned_states(local, None),
+                         dict.fromkeys(("linux", "linux-off", "mac", "mac-on", "pinned"), False))
+        self.assertEqual(local[1]["enabled"], False)  # inputs are unchanged
+
     def test_updates_explain_why_kibana_differs_and_what_changes(self):
         local = [
             local_rule("newer-locally", enabled=True, version=8, query="new query"),
@@ -326,6 +358,53 @@ class PushCommandTests(unittest.TestCase):
         _, _, importer, _ = self.run_push("--force", "--all", after=after)
         imported = {rule["rule_id"]: rule["enabled"] for rule in importer.call_args.args[1]}
         self.assertEqual(imported, {"linux-new": True, "mac-new": False})
+
+    def use_profile(self, data):
+        self.profile.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+    def test_create_missing_creates_new_rules_disabled_unless_the_profile_enables_them(self):
+        # No default: mac-new's rule file leaves enabled out, which counts as enabled.
+        self.use_profile({"match": [{"where": {"tags_contain_any": ["OS: Linux"]}, "set": {"enabled": True}}]})
+        _, text, _, _ = self.run_push()
+        self.assertIn("  Create         2  new rules (2 enabled, 0 disabled)", text)
+
+        after = {
+            **self.before,
+            "linux-new": kibana_rule("linux-new", enabled=True),
+            "mac-new": kibana_rule("mac-new", enabled=False, tags=["OS: macOS"]),
+        }
+        code, text, importer, setter = self.run_push("--force", "--create-missing", after=after)
+
+        self.assertEqual(code, 0)
+        imported = {rule["rule_id"]: rule["enabled"] for rule in importer.call_args.args[1]}
+        self.assertEqual(imported, {"linux-new": True, "mac-new": False})
+        # Existing rules keep the usual handling: mac-on-in-kibana stays enabled.
+        calls = {call.args[2]: call.args[1] for call in setter.call_args_list}
+        self.assertEqual(calls, {True: ["object-linux-off-in-kibana"]})
+        self.assertIn("  Create         2  new rules (1 enabled, 1 disabled)", text)
+        self.assertIn("Creating every rule that is not in Kibana: disabled unless the profile enables it", text)
+
+    def test_create_missing_creates_rules_the_profile_disables(self):
+        _, text, _, _ = self.run_push("--create-missing")
+        self.assertIn("  Create         2  new rules (1 enabled, 1 disabled)", text)
+        self.assertNotIn("Not pushed", text)
+
+    def test_config_enables_create_missing_and_the_command_line_overrides_it(self):
+        self.use_profile({"match": [{"where": {"tags_contain_any": ["OS: Linux"]}, "set": {"enabled": True}}]})
+        config = self.root / "acme.yml"
+        config.write_text("create_missing: true\n", encoding="utf-8")
+
+        _, text, _, _ = self.run_push("--config", str(config))
+        self.assertIn("  Create         2  new rules (1 enabled, 1 disabled)", text)
+        self.assertIn("Creating every rule that is not in Kibana", text)
+
+        _, text, _, _ = self.run_push("--config", str(config), "--no-create-missing")
+        self.assertIn("  Create         2  new rules (2 enabled, 0 disabled)", text)
+        self.assertNotIn("Creating every rule that is not in Kibana", text)
+
+    def test_create_missing_options_are_exclusive(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.run_push("--create-missing", "--no-create-missing")
 
     def test_push_reports_failures(self):
         after = {**self.before, "linux-new": kibana_rule("linux-new", enabled=True)}

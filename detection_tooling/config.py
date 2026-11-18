@@ -45,7 +45,7 @@ SECTIONS = {
 TOP_LEVEL_KEYS = (
     "rule_dirs", "pull_directory", "profile", "cloud_id", "api_key_env", "ignore_ssl_errors",
     "preserve_exceptions", "sync_exceptions", "pull_exceptions", "push_exceptions", "exceptions_directory",
-    "sync_fleet", "fleet_profile",
+    "sync_fleet", "fleet_profile", "create_missing",
     *SECTIONS,
 )
 
@@ -126,6 +126,8 @@ class Config:
     exceptions_directory: Path | None = None  # None: exceptions/<Kibana host>/<space>
     sync_fleet: bool = False
     fleet_profile: Path | None = None  # None: fleet-profiles/<Kibana host>/<space>.yml
+    # Push creates every local rule missing from Kibana, enabled only where the profile says so.
+    create_missing: bool = False
     browser: BrowserConfig = field(default_factory=BrowserConfig)
     telemetry: Telemetry = field(default_factory=Telemetry)
     upstream: UpstreamConfig = field(default_factory=UpstreamConfig)
@@ -373,6 +375,7 @@ def load_config(
     exceptions_directory = _string(data, "exceptions_directory", where)
     sync_fleet = boolean("sync_fleet", False)
     fleet_profile = _string(data, "fleet_profile", where)
+    create_missing = boolean("create_missing", False)
 
     enabled_only = telemetry.get("enabled_only", False)
     if not isinstance(enabled_only, bool):
@@ -400,6 +403,7 @@ def load_config(
         exceptions_directory=_resolve(exceptions_directory, base) if exceptions_directory else None,
         sync_fleet=sync_fleet,
         fleet_profile=_resolve(fleet_profile, base) if fleet_profile else None,
+        create_missing=create_missing,
         browser=BrowserConfig(
             executable=_resolve(browser_executable, base) if browser_executable else None,
             timeout=_integer(browser, "timeout", f"{where}browser.", 300),

@@ -141,7 +141,11 @@ profiles also govern future rules: a new rule follows the categories its tags
 match, and the default otherwise.
 
 When rule directories are configured, the local rules' tags are used for
-grouping, and local rules missing from Kibana keep their current behavior.
+grouping. Local rules that are missing from Kibana, such as rules newer than
+the ones installed there, are disabled in the profile, because Kibana doesn't
+run them. Pass `--keep-missing` to let them keep the state their rule file and
+the base profile give them instead. Elastic's rule files don't set `enabled`,
+so that usually means enabled, and push would then create and enable them.
 
 ### Options
 
@@ -151,7 +155,7 @@ grouping, and local rules missing from Kibana keep their current behavior.
 | `--base PATH` | Start from an existing profile. Its matches, defaults and tuning are kept; captured states replace its per-rule `enabled` values. |
 | `--name NAME` | Profile name (default: the base profile's name, or the output file name) |
 | `--no-group` | Write one explicit enabled/disabled override per captured rule |
-| `--disable-missing` | Disable local rules that are absent from Kibana. Requires rule directories. |
+| `--keep-missing` | Let local rules that are absent from Kibana keep the state their rule file and the base profile give them, instead of disabling them. Requires rule directories. |
 | `--overwrite` | Replace an existing output file, including refreshing a profile in place with `--base` |
 
 It also accepts `--config`, `--rules-dir` and `--no-cache`; see

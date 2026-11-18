@@ -21,6 +21,13 @@ pull_directory: ./rules/pulled
 # Profile used when --profile is not given.
 profile: profiles/example.yml
 
+# Let `sync.py push` create every local rule that is missing from Kibana
+# (default: false). New rules start disabled unless the profile enables them,
+# whatever their rule file says. Otherwise push only creates the missing rules
+# the profile enables; rule files that leave out `enabled` count as enabled.
+# --create-missing and --no-create-missing override this for one run.
+create_missing: false
+
 # Sync Fleet agent and integration policies alongside rules (default: false).
 # Push merges with existing configuration; local Fleet profile values win
 # conflicts. Unrelated policies, integrations and agent assignments are kept.

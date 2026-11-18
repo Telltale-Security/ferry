@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import io
 import json
 import os
@@ -191,7 +192,8 @@ class BuildProfileCommandTests(unittest.TestCase):
             for rule in local_api
         ]
 
-        self.run_command("--rules-dir", str(self.rules_dir()), rules=remote_rules, local_rules=local_rules)
+        self.run_command("--rules-dir", str(self.rules_dir()), "--keep-missing",
+                         rules=remote_rules, local_rules=local_rules)
 
         data = yaml.safe_load(self.output.read_text())
         self.assertEqual(data["match"], [
@@ -216,7 +218,7 @@ class BuildProfileCommandTests(unittest.TestCase):
         base_path.write_text(yaml.safe_dump(base_data), encoding="utf-8")
 
         self.run_command(
-            "--base", str(base_path), "--rules-dir", str(self.rules_dir()),
+            "--base", str(base_path), "--rules-dir", str(self.rules_dir()), "--keep-missing",
             local_rules=[SimpleNamespace(id=rule_id) for rule_id in ("one", "two", "local-only")],
         )
 
@@ -230,7 +232,7 @@ class BuildProfileCommandTests(unittest.TestCase):
         self.assertEqual(rules[0]["severity"], "low")
         self.assertEqual(rules[1]["risk_score"], 21)
         self.assertEqual(yaml.safe_load(base_path.read_text()), base_data)
-        self.assertIn("1 absent from Kibana; left unchanged", self.stdout.getvalue())
+        self.assertIn("1 absent from Kibana; kept their rule-file state, 1 enabled", self.stdout.getvalue())
 
     def test_old_base_profiles_with_paths_are_rejected(self):
         base_path = self.root / "base.yml"
@@ -280,10 +282,10 @@ class BuildProfileCommandTests(unittest.TestCase):
             self.assertEqual((directory / source.name).read_bytes(), source.read_bytes())
         self.assertIn("Matched 2 rule(s) to local rules", self.stdout.getvalue())
 
-    def test_disable_missing_disables_local_only_rules(self):
+    def test_local_only_rules_are_disabled_by_default(self):
         first, second = self.rules_dir("first"), self.rules_dir("second")
         self.run_command(
-            "--rules-dir", str(first), "--rules-dir", str(second), "--disable-missing",
+            "--rules-dir", str(first), "--rules-dir", str(second),
             local_rules=[SimpleNamespace(id="one"), SimpleNamespace(id="local-only")],
         )
         data = yaml.safe_load(self.output.read_text())
@@ -291,7 +293,51 @@ class BuildProfileCommandTests(unittest.TestCase):
         apply_profile(local_api, data)
         self.assertEqual([rule["enabled"] for rule in local_api], [True, False])
         self.assertIn("1 Kibana rule(s) are not in the rule directories", self.stdout.getvalue())
-        self.assertIn("disabled in the profile", self.stdout.getvalue())
+        self.assertIn("1 absent from Kibana; disabled in the profile", self.stdout.getvalue())
+
+    def test_rules_missing_from_kibana_do_not_widen_the_enabled_set(self):
+        # Kibana runs one rule; the local checkout has many more that Kibana
+        # never installed. Elastic rule files carry no enabled field.
+        remote_rules = [{"rule_id": "defend", "enabled": True, "tags": ["Data Source: Elastic Defend"]}]
+        local_payloads = [{"rule_id": "defend", "tags": ["Data Source: Elastic Defend", "OS: Windows"]}] + [
+            {"rule_id": f"{os_tag}-{index}", "tags": [f"OS: {os_tag}", "Data Source: Elastic Defend"]}
+            for os_tag in ("Windows", "Linux", "macOS")
+            for index in range(30)
+        ]
+        local_rules = [SimpleNamespace(id=payload["rule_id"], payload=payload) for payload in local_payloads]
+
+        self.run_command("--rules-dir", str(self.rules_dir()), rules=remote_rules, local_rules=local_rules)
+
+        data = yaml.safe_load(self.output.read_text())
+        effective = copy.deepcopy(local_payloads)
+        apply_profile(effective, data)
+        self.assertEqual([rule["rule_id"] for rule in effective if rule.get("enabled") is not False], ["defend"])
+        self.assertFalse([entry for entry in data.get("match") or [] if entry["set"]["enabled"]])
+        # Rules that appear later start disabled too.
+        future = [{"rule_id": "future", "tags": ["OS: Windows", "Data Source: Elastic Defend"]}]
+        apply_profile(future, data)
+        self.assertIs(future[0]["enabled"], False)
+        self.assertIn("90 absent from Kibana; disabled in the profile", self.stdout.getvalue())
+
+    def test_keep_missing_keeps_rule_file_state_of_local_only_rules(self):
+        remote_rules = [{"rule_id": "defend", "enabled": True, "tags": []}]
+        local_payloads = [{"rule_id": "defend", "tags": []}, {"rule_id": "new", "tags": []},
+                          {"rule_id": "off", "enabled": False, "tags": []}]
+        local_rules = [SimpleNamespace(id=payload["rule_id"], payload=payload) for payload in local_payloads]
+
+        self.run_command("--rules-dir", str(self.rules_dir()), "--keep-missing",
+                         rules=remote_rules, local_rules=local_rules)
+
+        effective = copy.deepcopy(local_payloads)
+        apply_profile(effective, yaml.safe_load(self.output.read_text()))
+        self.assertEqual([rule.get("enabled") is not False for rule in effective], [True, True, False])
+        self.assertIn("2 absent from Kibana; kept their rule-file state, 1 enabled", self.stdout.getvalue())
+
+    def test_removed_disable_missing_option_is_rejected(self):
+        with contextlib.redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            self.run_command("--rules-dir", str(self.rules_dir()), "--disable-missing")
+        self.assertIn("unrecognized arguments: --disable-missing", errors.getvalue())
+        self.assertFalse(self.output.exists())
 
     def test_config_file_supplies_rule_directories_and_connection(self):
         rules_dir = self.rules_dir()
@@ -308,10 +354,11 @@ class BuildProfileCommandTests(unittest.TestCase):
                          ("test-key", "https://acme.example", "acme", False))
         self.assertNotIn("rule_dirs", yaml.safe_load(self.output.read_text()))
 
-    def test_disable_missing_requires_local_sources(self):
-        with self.assertRaisesRegex(ToolError, "requires local rule directories"):
-            self.run_command("--disable-missing")
+    def test_keep_missing_requires_local_sources(self):
+        with self.assertRaisesRegex(ToolError, "--keep-missing requires local rule directories"):
+            self.run_command("--keep-missing")
         self.assertFalse(self.output.exists())
+
 
     def test_existing_output_requires_overwrite_and_can_be_refreshed_in_place(self):
         self.output.parent.mkdir()

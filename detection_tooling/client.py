@@ -135,7 +135,11 @@ class KibanaClient(_ReadClient):
         return f"Security rules read access in space {self.connection.kibana_space!r}"
 
     def _find_page(self, page: int, per_page: int, *, enabled_only: bool = False) -> dict[str, Any]:
-        params: dict[str, Any] = {"page": page, "per_page": per_page}
+        # Without a sort, running rules reorder the listing between pages as
+        # Kibana records each execution, so pages overlap and skip rules.
+        # Names are unique among Elastic's rules; Elastic's library sorts the
+        # same way, as rule IDs are no valid sort field.
+        params: dict[str, Any] = {"page": page, "per_page": per_page, "sort_field": "name", "sort_order": "asc"}
         if enabled_only:
             params["filter"] = "alert.attributes.enabled:true"
         body = self._request(

@@ -12,7 +12,7 @@ from detection_tooling.build import build_profile_from_states
 from detection_tooling.client import fetch_rules, kibana_client
 from detection_tooling.elastic import kibana_target
 from detection_tooling.grouping import describe_where
-from detection_tooling.profiles import load_profile, write_profile
+from detection_tooling.profiles import load_profile, profile_enabled_states, write_profile
 from detection_tooling.rules import load_rules
 
 HEADER = (
@@ -36,8 +36,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="keep an explicit enabled/disabled override for every captured rule",
     )
     parser.add_argument(
-        "--disable-missing", action="store_true",
-        help="disable local rules that are absent from Kibana (default: leave them unchanged)",
+        "--keep-missing", action="store_true",
+        help="let local rules that are absent from Kibana keep the state their rule file and the base "
+             "profile give them, usually enabled (default: disable them, as Kibana does not run them)",
     )
     parser.add_argument("--overwrite", action="store_true", help="replace an existing output file")
     return parser.parse_args(argv)
@@ -53,8 +54,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     config = load(args, elastic=False)
     base = load_profile(resolve_cli_path(args.base)) if args.base else None
-    if args.disable_missing and not config.rule_dirs:
-        raise ToolError("--disable-missing requires local rule directories")
+    if args.keep_missing and not config.rule_dirs:
+        raise ToolError("--keep-missing requires local rule directories")
     if config.rule_dirs:
         config = load(args)
     local_rules = load_rules(config.rule_dirs, use_cache=args.use_cache,
@@ -77,7 +78,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     }
     catalog.update({rule.id: copy.deepcopy(rule.payload) for rule in local_rules})
     result = build_profile_from_states(states, catalog=catalog, base=base, name=name,
-                                       local_ids=local_ids, disable_missing=args.disable_missing,
+                                       local_ids=local_ids, disable_missing=not args.keep_missing,
                                        group=not args.no_group)
     data, missing_ids = result.data, result.missing_ids
     if not args.no_group:
@@ -113,7 +114,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "their states are saved, but push only manages local rules."
             )
         if missing_ids:
-            behavior = "disabled in the profile" if args.disable_missing else "left unchanged"
+            if args.keep_missing:
+                enabled = sum(
+                    profile_enabled_states([catalog[rule_id] for rule_id in sorted(missing_ids)], data)
+                )
+                behavior = f"kept their rule-file state, {enabled} enabled"
+            else:
+                behavior = "disabled in the profile (--keep-missing keeps their rule-file state)"
             print(f"Local-only rules: {len(missing_ids)} absent from Kibana; {behavior}.")
     else:
         print("No rule directories configured; grouped using the tags Kibana returned.")

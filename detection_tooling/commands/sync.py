@@ -39,7 +39,7 @@ from detection_tooling.elastic import (
     kibana_target,
     set_enabled,
 )
-from detection_tooling.profiles import apply_profile, is_enabled
+from detection_tooling.profiles import apply_profile, is_enabled, profile_tracked_states
 from detection_tooling.review import (
     CYAN, DEFAULT_CHANGELOG_DIR, DIM, GREEN, RED, YELLOW,
     Tee, is_interactive, open_changelog, paint, show_changelog, supports_color,
@@ -75,6 +75,16 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--all", dest="push_all", action="store_true",
         help="push every local rule; rules the profile disables are pushed disabled "
         "(default: only push the rules the profile enables)",
+    )
+    missing = push_parser.add_mutually_exclusive_group()
+    missing.add_argument(
+        "--create-missing", dest="create_missing", action="store_true", default=None,
+        help="also create every local rule that is missing from Kibana; new rules start disabled unless the "
+        "profile enables them, whatever their rule file says (default: the config's create_missing)",
+    )
+    missing.add_argument(
+        "--no-create-missing", dest="create_missing", action="store_false",
+        help="only create the missing rules the profile enables this run (overrides create_missing)",
     )
     mode = push_parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -151,6 +161,11 @@ def _add_fleet_arguments(parser: argparse.ArgumentParser) -> None:
 
 def _fleet_enabled(config: Config, args: argparse.Namespace) -> bool:
     return config.sync_fleet and getattr(args, "fleet", True)
+
+
+def _create_missing(config: Config, args: argparse.Namespace) -> bool:
+    value = getattr(args, "create_missing", None)
+    return config.create_missing if value is None else value
 
 
 def _fleet_profile(config: Config, args: argparse.Namespace) -> Path:
@@ -291,17 +306,38 @@ def prepare_push_payloads(
     return prepared
 
 
+def profile_assigned_states(
+    local: list[dict[str, Any]], profile: dict[str, Any] | None,
+) -> dict[str, bool]:
+    """Whether the profile itself enables each rule, by rule_id.
+
+    ``local`` holds the rules before the profile is applied. Their own
+    ``enabled`` values are ignored, so a rule is enabled only when the
+    profile's defaults, a match entry or a per-rule override enables it.
+    Without a profile, nothing is enabled.
+    """
+    if not profile:
+        return {payload["rule_id"]: False for payload in local}
+    rows = profile_tracked_states(
+        [{key: value for key, value in payload.items() if key != "enabled"} for payload in local], profile,
+    )
+    return {row["rule_id"]: row.get("enabled") is True for row in rows}
+
+
 def plan_push(
     local: list[dict[str, Any]],
     remote: dict[str, dict[str, Any]],
     *,
     push_all: bool,
+    create_missing: bool = False,
     base: dict[str, dict[str, Any]] | None = None,
 ) -> PushPlan:
     """Work out what push changes, given prepared import payloads and Kibana's rules.
 
-    ``base`` maps rule_id to the rule before the profile was applied; it is
-    used to point out which differences come from profile overrides.
+    ``create_missing`` creates every rule that is not in Kibana in the state
+    its payload has, even when that is disabled. ``base`` maps rule_id to the
+    rule before the profile was applied; it is used to point out which
+    differences come from profile overrides.
     """
     base = base or {}
     plan = PushPlan()
@@ -312,7 +348,8 @@ def plan_push(
         in_scope = push_all or enabled
         existing = remote.get(rule_id)
         if existing is None:
-            (plan.create if in_scope else plan.not_pushed).append(Change(rule_id, name, enabled))
+            created = in_scope or create_missing
+            (plan.create if created else plan.not_pushed).append(Change(rule_id, name, enabled))
             continue
 
         prebuilt = bool(existing.get("immutable"))
@@ -416,7 +453,7 @@ def _update_summary(updates: list[Change]) -> str:
 
 def print_plan(
     plan: PushPlan, *, push_all: bool, has_profile: bool, verbose: bool, full_diff: bool = False,
-    color: bool = False,
+    color: bool = False, create_missing: bool = False,
 ) -> None:
     def state(enabled: bool) -> str:
         return "enabled" if enabled else "disabled"
@@ -432,7 +469,8 @@ def print_plan(
     ]
     if plan.not_pushed:
         rows.append(("Not pushed", len(plan.not_pushed),
-                     "rules the profile disables that are not in Kibana (--all creates them disabled)"))
+                     "rules the profile disables that are not in Kibana "
+                     "(--all or --create-missing creates them disabled)"))
     if plan.unmanaged:
         rows.append(("Untouched", len(plan.unmanaged), "Kibana rules that are not in the rule directories"))
     exception_plan = plan.exceptions
@@ -444,8 +482,14 @@ def print_plan(
 
     scope = "every local rule" if push_all else "the rules the profile enables (--all pushes every rule)"
     print(f"Pushing {scope}")
+    if create_missing:
+        print("Creating every rule that is not in Kibana: disabled unless the profile enables it")
     if not has_profile:
-        print("No profile selected: every rule counts as enabled unless its own definition disables it.")
+        if create_missing:
+            print("No profile selected: new rules are created disabled; the other rules count as enabled "
+                  "unless their own definition disables them.")
+        else:
+            print("No profile selected: every rule counts as enabled unless its own definition disables it.")
     print()
     for label, count, text in rows:
         print(paint(f"  {label:<10} {count:>5}  {text}", SECTION_COLORS.get(label, DIM), color))
@@ -471,7 +515,7 @@ def print_plan(
 
 def render_changelog(
     config: Config, plan: PushPlan, *, push_all: bool, generated_at: str,
-    verbose: bool = True, full_diff: bool = True, color: bool = False,
+    verbose: bool = True, full_diff: bool = True, color: bool = False, create_missing: bool = False,
 ) -> str:
     output = io.StringIO()
     with redirect_stdout(output):
@@ -495,7 +539,7 @@ def render_changelog(
         print()
         print_plan(
             plan, push_all=push_all, has_profile=config.profile is not None,
-            verbose=verbose, full_diff=full_diff, color=color,
+            verbose=verbose, full_diff=full_diff, color=color, create_missing=create_missing,
         )
     return output.getvalue()
 
@@ -585,6 +629,7 @@ def apply_plan(
 
 def push(config: Config, args: argparse.Namespace) -> int:
     sync_fleet = _fleet_enabled(config, args)
+    create_missing = _create_missing(config, args)
     if not config.rule_dirs and not sync_fleet:
         config.require_rule_dirs()
     rules = (load_rules(config.rule_dirs, use_cache=args.use_cache,
@@ -613,7 +658,14 @@ def push(config: Config, args: argparse.Namespace) -> int:
         local, remote, preserve_exceptions=config.preserve_exceptions,
         file_attachments=exception_sync.attachment_map(exception_files),
     )
-    plan = plan_push(local, remote, push_all=args.push_all, base=base)
+    if create_missing:
+        # New rules take their state from the profile alone: rule files that
+        # leave enabled out would otherwise count as enabled.
+        assigned = profile_assigned_states(payloads(rules), profile.data if profile else None)
+        for payload in local:
+            if payload["rule_id"] not in remote:
+                payload["enabled"] = assigned[payload["rule_id"]]
+    plan = plan_push(local, remote, push_all=args.push_all, create_missing=create_missing, base=base)
     if push_exceptions:
         if exception_files:
             print(f"Reading the exception lists of {len(exception_files)} local file(s) in Kibana ...")
@@ -635,6 +687,7 @@ def push(config: Config, args: argparse.Namespace) -> int:
     changelog = render_changelog(
         config, plan, push_all=args.push_all, generated_at=generated_at,
         verbose=paged or args.verbose, full_diff=paged or args.diff, color=interactive and supports_color(),
+        create_missing=create_missing,
     )
     if paged:
         show_changelog(changelog)
@@ -655,7 +708,8 @@ def push(config: Config, args: argparse.Namespace) -> int:
         return 0
 
     directory = resolve_cli_path(args.changelog_dir) if args.changelog_dir else config.workspace.changelogs
-    full_changelog = render_changelog(config, plan, push_all=args.push_all, generated_at=generated_at)
+    full_changelog = render_changelog(config, plan, push_all=args.push_all, generated_at=generated_at,
+                                      create_missing=create_missing)
     with open_changelog(directory, full_changelog) as log:
         print(f"Changelog written to: {log.name}")
         with redirect_stdout(Tee(sys.stdout, log)), redirect_stderr(Tee(sys.stderr, log)):

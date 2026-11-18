@@ -38,6 +38,20 @@ class BuildLibraryTests(unittest.TestCase):
         self.assertEqual(result.remote_only_ids, frozenset())
         self.assertEqual(result.data["rules"]["two"]["risk_score"], 30)
 
+    def test_local_rules_absent_remotely_are_disabled_unless_kept(self):
+        # Rule files usually carry no enabled field, which counts as enabled.
+        catalog = {"defend": {"rule_id": "defend", "tags": ["OS: Windows"]}}
+        catalog.update({f"win-{index}": {"rule_id": f"win-{index}", "tags": ["OS: Windows"]} for index in range(40)})
+        payloads = list(catalog.values())
+        for options, expected in (({}, 1), ({"disable_missing": False}, 41)):
+            with self.subTest(options=options):
+                result = build_profile_from_states({"defend": True}, catalog=catalog, name="Test",
+                                                   local_ids=catalog, **options)
+                effective = copy.deepcopy(payloads)
+                apply_profile(effective, result.data)
+                self.assertEqual(sum(rule.get("enabled") is not False for rule in effective), expected)
+                self.assertEqual(len(result.missing_ids), 40)
+
     def test_ungrouped_build_retains_explicit_states_and_base_tuning(self):
         result = build_profile_from_states({"one": False}, catalog={}, name="Test", group=False,
                                            base={"rules": {"one": {"severity": "high"}}})

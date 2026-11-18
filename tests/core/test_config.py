@@ -173,6 +173,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.profile, self.root / "profiles" / "rules.yml")
         self.assertFalse(load_config(str(self.write("fleet_profile: ../fleet-profiles/acme.yml\n"))).sync_fleet)
 
+    def test_creating_missing_rules_is_opt_in(self) -> None:
+        self.assertFalse(load_config().create_missing)
+        self.assertFalse(load_config(str(self.write("{}\n"))).create_missing)
+        self.assertTrue(load_config(str(self.write("create_missing: true\n"))).create_missing)
+
     def test_rejects_invalid_configs(self) -> None:
         cases = [
             ("rules: {}\n", "unknown config key"),
@@ -193,6 +198,8 @@ class ConfigTests(unittest.TestCase):
             ("sync_fleet: null\n", "sync_fleet must be true or false"),
             ("sync_fleet: 1\n", "sync_fleet must be true or false"),
             ("fleet_profile: []\n", "fleet_profile must be a non-empty string"),
+            ('create_missing: "true"\n', "create_missing must be true or false"),
+            ("create_missing: null\n", "create_missing must be true or false"),
             ("telemetry:\n  fallback_index_patterns: logs-*\n", "fallback_index_patterns must be a list"),
             ("telemetry:\n  workers: 0\n", "workers must be an integer >= 1"),
             ("telemetry:\n  workers: true\n", "workers must be an integer >= 1"),

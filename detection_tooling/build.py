@@ -33,13 +33,18 @@ def build_profile_from_states(
     base: Mapping[str, Any] | Profile | None = None,
     name: str,
     local_ids: Iterable[str] = (),
-    disable_missing: bool = False,
+    disable_missing: bool = True,
     group: bool = True,
 ) -> BuildResult:
     """Capture exact rule states, retaining base tuning and preferring catalog metadata.
 
     All inputs are copied. A catalog can combine Kibana metadata and local
     definitions; callers should put authoritative local definitions last.
+
+    Local rules absent from ``states`` are not running remotely, so by default
+    they are captured as disabled. With ``disable_missing=False`` they keep the
+    state their definition and the base profile give them instead; rule files
+    rarely set ``enabled``, so that usually means enabled.
     """
     if not states:
         raise ToolError("Kibana returned no detection rules; no profile was written")

@@ -181,6 +181,9 @@ class KibanaTests(unittest.TestCase):
         session = Session(page(rule("yes"), rule("no", False)))
         self.assertEqual(client.fetch_enabled_rules(KibanaClient(connection(), session=session)), [rule("yes")])
         self.assertEqual(session.calls[0][2]["params"]["filter"], "alert.attributes.enabled:true")
+        # A stable order keeps pages from overlapping while running rules are updated.
+        self.assertEqual({key: session.calls[0][2]["params"][key] for key in ("sort_field", "sort_order")},
+                         {"sort_field": "name", "sort_order": "asc"})
 
     def test_status_reports_version_and_privilege_probe_only_reads_rules(self):
         session = Session(Response({"version": {"number": "9.5.4"}}), page())
@@ -188,7 +191,8 @@ class KibanaTests(unittest.TestCase):
         self.assertEqual(client.kibana_status(kb), "9.5.4")
         self.assertTrue(client.check_rules_read_privileges(kb))
         self.assertEqual(session.calls[1][0], "GET")
-        self.assertEqual(session.calls[1][2]["params"], {"page": 1, "per_page": 1})
+        self.assertEqual(session.calls[1][2]["params"],
+                         {"page": 1, "per_page": 1, "sort_field": "name", "sort_order": "asc"})
         self.assertIn("/s/acme/api/detection_engine/rules/_find", session.calls[1][1])
         with self.assertRaises(IncompleteResponse):
             KibanaClient(connection(), session=Session(Response({"version": {}}))).status()
