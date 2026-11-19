@@ -105,7 +105,15 @@ gitignored.
 `build_profile.py` reads the enabled and disabled state of every detection
 rule in the Kibana space (custom and installed prebuilt rules) and writes a
 profile that reproduces it. Use it to adopt an existing Kibana setup, or to
-refresh a profile after people changed rules in Kibana.
+refresh a profile after people changed rules in Kibana. With `sync_fleet: true`
+it also builds the Fleet profile; see [Fleet policies](fleet.md#building-and-refreshing-the-profile).
+
+Without output options it writes to the paths in the config: the rule profile
+to `profile`, and with `sync_fleet: true` the Fleet profile to its configured
+path. A file that already exists is only replaced with `--overwrite`, which
+builds it anew; add `--base` to refresh it instead, keeping your edits.
+`--output` or `--base` builds only the rule profile, and `--fleet-output` or
+`--fleet-base` only the Fleet profile.
 
 ```text
 $ python build_profile.py --output profiles/acme.yml
@@ -116,7 +124,7 @@ Enablement policy: 2 category match(es), 4 individual override(s)
   disable  OS: Windows and Tactic: Discovery
 Captured 1384 Kibana rule(s): 912 enabled, 472 disabled
 Matched 1384 rule(s) to local rules
-Profile written to profiles/acme.yml
+Rule profile written to profiles/acme.yml
 ```
 
 ### How rules are grouped
@@ -151,12 +159,14 @@ so that usually means enabled, and push would then create and enable them.
 
 | Option | Effect |
 |---|---|
-| `--output PATH` | Profile file to write (required) |
+| `--output PATH` | Rule profile to write (default: the config's `profile`) |
 | `--base PATH` | Start from an existing profile. Its matches, defaults and tuning are kept; captured states replace its per-rule `enabled` values. |
 | `--name NAME` | Profile name (default: the base profile's name, or the output file name) |
 | `--no-group` | Write one explicit enabled/disabled override per captured rule |
 | `--keep-missing` | Let local rules that are absent from Kibana keep the state their rule file and the base profile give them, instead of disabling them. Requires rule directories. |
-| `--overwrite` | Replace an existing output file, including refreshing a profile in place with `--base` |
+| `--fleet-output PATH` | Fleet profile to write (default, with `sync_fleet: true`: the config's Fleet profile path) |
+| `--fleet-base PATH` | Refresh an existing Fleet profile: its edits are kept, Fleet's current policies fill in the rest. See [Fleet policies](fleet.md#building-and-refreshing-the-profile). |
+| `--overwrite` | Replace existing output files, including refreshing a profile in place with `--base` or `--fleet-base` |
 
 It also accepts `--config`, `--rules-dir` and `--no-cache`; see
 [Common options](commands.md#common-options).
@@ -164,7 +174,7 @@ It also accepts `--config`, `--rules-dir` and `--no-cache`; see
 To refresh an existing profile in place:
 
 ```bash
-python build_profile.py --base profiles/acme.yml --output profiles/acme.yml --overwrite
+python build_profile.py --base profiles/acme.yml --overwrite   # profiles/acme.yml is the config's profile
 ```
 
 The command only reads Kibana. It captures enablement only: query edits,

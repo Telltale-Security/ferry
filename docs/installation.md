@@ -73,7 +73,7 @@ Library callers pass a `Workspace` or explicit paths and cache objects.
   the prep host's architecture. Existing valid sessions can be reused.
 - **`less`**, for the interactive push review and telemetry report.
 - **Fleet policy privileges**, when opting in to [Fleet sync](fleet.md): read
-  agent/integration policies and referenced settings for pull and preview, plus
+  agent/integration policies and referenced settings for `build_profile.py` and preview, plus
   policy write access for push. Fleet-only configurations need no Elastic
   detection-rules checkout or SDK.
 - **Internet access for `sync.py update`**, and the first time a command needs

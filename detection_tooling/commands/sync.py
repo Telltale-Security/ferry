@@ -65,7 +65,6 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     pull_parser.add_argument("--yes", action="store_true", help="add every new rule without asking")
     _add_exception_arguments(pull_parser, "pull")
-    _add_fleet_arguments(pull_parser)
 
     push_parser = commands.add_parser("push", help="review and push local detection rules to Kibana")
     push_parser.add_argument("target", nargs="?", choices=("elastic",),
@@ -173,12 +172,10 @@ def _fleet_profile(config: Config, args: argparse.Namespace) -> Path:
     return resolve_cli_path(value) if value else fleet_sync.default_profile(config)
 
 
-def _pull_fleet(config: Config, args: argparse.Namespace) -> int:
-    path = _fleet_profile(config, args)
-    print(f"\nPulling Fleet policies from {kibana_target(config)} ...")
-    result = fleet_sync.pull_profile(fleet_client(config), path)
-    print("\n".join(result.describe()))
-    return 0
+FLEET_PROFILE_HINT = (
+    "Fleet policies aren't pulled: build_profile.py builds the Fleet profile, "
+    "and --fleet-base PATH --overwrite refreshes it."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -479,6 +476,8 @@ def print_plan(
             "Exceptions", len(exception_plan.changes) + len(exception_plan.attach),
             exception_sync.summary(exception_plan),
         ))
+    if plan.fleet is not None:
+        rows.append(("Fleet", len(plan.fleet.changes), plan.fleet.summary()))
 
     scope = "every local rule" if push_all else "the rules the profile enables (--all pushes every rule)"
     print(f"Pushing {scope}")
@@ -504,14 +503,20 @@ def print_plan(
         ))
         for line in exception_sync.describe_plan(exception_plan, verbose=verbose):
             print(line)
+    if plan.fleet is not None and not plan.fleet.is_empty:
+        print("\n" + paint(
+            f"Fleet policies ({len(plan.fleet.changes)}): push merges the Fleet profile into Fleet; "
+            "local profile values win conflicts.", CYAN, color,
+        ))
+        print("  Per setting: Fleet's value -> the value push writes. Unrelated policies, inputs and streams"
+              " stay as they are.")
+        for line in plan.fleet.describe(full=full_diff, color=color):
+            print(line)
+        if not full_diff:
+            print("  Use --diff to see every changed setting, line and list item.")
     if verbose:
         _print_section("Not pushed", plan.not_pushed, verbose, lambda change: "", color)
         _print_section("Untouched", plan.unmanaged, verbose, lambda change: f"  ({state(change.enabled)})", color)
-    if plan.fleet is not None:
-        print("\n" + paint("Fleet policies: complementary merge; local profile values win conflicts.", CYAN, color))
-        for line in plan.fleet.describe():
-            print(line)
-
 
 def render_changelog(
     config: Config, plan: PushPlan, *, push_all: bool, generated_at: str,
@@ -856,8 +861,8 @@ WARNING_STEPS = (
 
 
 def pull(config: Config, args: argparse.Namespace) -> int:
-    if not config.rule_dirs and _fleet_enabled(config, args):
-        return _pull_fleet(config, args)
+    if not config.rule_dirs and config.sync_fleet:
+        raise ToolError("no rule directories configured, so there is nothing to pull. " + FLEET_PROFILE_HINT)
     local_rules = load_rules(config.require_rule_dirs(), use_cache=args.use_cache,
                        cache_dir=config.workspace.rules_cache, progress=print)
     local_by_id = {rule.id: rule for rule in local_rules}
@@ -910,8 +915,8 @@ def pull(config: Config, args: argparse.Namespace) -> int:
     status = _save_new_rules(selected, warnings, args.directory, config) if selected else 0
     if config.pull_exceptions and args.exceptions:
         status = max(status, _pull_exceptions(kibana, config, args))
-    if _fleet_enabled(config, args):
-        status = max(status, _pull_fleet(config, args))
+    if config.sync_fleet:
+        print("\n" + FLEET_PROFILE_HINT)
     return status
 
 

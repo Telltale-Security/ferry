@@ -132,6 +132,23 @@ def _text_change(kibana: Any, local: Any, full: bool, color: bool) -> list[str]:
     return [summary, *body]
 
 
+def describe_value(value: Any, *, full: bool = False, color: bool = False) -> list[str]:
+    """Describe a value that push sets where nothing was set before."""
+    if _is_short(value):
+        return [paint(_format(value), GREEN, color)]
+    labels = _list_labels("", value)
+    if labels is not None:
+        inline = ", ".join(labels)
+        if len(inline) <= SHORT:
+            return [paint(inline, GREEN, color)]
+        shown = labels if full else labels[:LIST_LIMIT]
+        lines = [f"{len(labels)} items", *(paint(f"+ {label}", GREEN, color) for label in shown)]
+        if len(shown) < len(labels):
+            lines.append(f"+ ... {len(labels) - len(shown)} more")
+        return lines
+    return _text_change(None, value, full, color)
+
+
 def describe_change(
     field: str, kibana: Any, local: Any, *, full: bool = False, color: bool = False,
 ) -> list[str]:

@@ -206,9 +206,13 @@ def _editable(policy: dict[str, Any], section: str, *, portable: bool = False) -
 def _validate(profile: Any) -> dict[str, Any]:
     if not isinstance(profile, dict) or type(profile.get("schema_version")) is not int or profile["schema_version"] != 1:
         raise ToolError("Fleet profile must be a mapping with schema_version: 1")
-    unknown = set(profile) - {"schema_version", "name", "description", *SECTIONS}
+    unknown = set(profile) - {"schema_version", "name", "description", "source", *SECTIONS}
     if unknown:
         raise ToolError("Fleet profile has unknown keys: " + ", ".join(sorted(map(str, unknown))))
+    source = profile.get("source")
+    if source is not None and (not isinstance(source, dict) or set(source) - {"kibana", "space"}
+                               or not all(isinstance(value, str) for value in source.values())):
+        raise ToolError("Fleet profile source must be a mapping of kibana and space strings")
     result = copy.deepcopy(profile)
     for section in SECTIONS:
         values = result.setdefault(section, [])
@@ -370,48 +374,279 @@ def _snapshot(client: Any) -> dict[str, Any]:
     return _validate(result)
 
 
-@dataclass
-class PullResult:
-    path: Path
-    agents: int
-    packages: int
-    secrets: bool = False
+def baseline_path(path: Path) -> Path:
+    """The Fleet snapshot saved next to a profile, which a refresh compares against."""
+    path = Path(path)
+    return path.with_name(path.name + ".remote.yml")
+
+
+def source_of(config: Any) -> dict[str, str]:
+    """The Kibana and space a Fleet profile is built from."""
+    return {"kibana": config.kibana_url or config.cloud_id or "", "space": config.kibana_space or "default"}
+
+
+def describe_source(source: dict[str, str]) -> str:
+    return f"{source.get('kibana') or '(unknown Kibana)'} (space: {source.get('space') or 'default'})"
+
+
+def _same_source(left: dict[str, str], right: dict[str, str]) -> bool:
+    def normal(source: dict[str, str]) -> tuple[str, str]:
+        endpoint = str(source.get("kibana") or "").strip()
+        parts = urlsplit(endpoint)
+        if parts.scheme and parts.netloc:
+            endpoint = f"{parts.scheme.lower()}://{parts.netloc.lower()}{parts.path.rstrip('/')}"
+        return endpoint, str(source.get("space") or "default")
+
+    return normal(left) == normal(right)
+
+
+def check_source(base: dict[str, Any], source: dict[str, str]) -> None:
+    """Refuse to refresh a profile from a Kibana or space other than the one it was built from."""
+    recorded = base.get("source")
+    if isinstance(recorded, dict) and not _same_source(recorded, source):
+        raise ToolError(
+            f"the base Fleet profile was built from {describe_source(recorded)}, not {describe_source(source)}; "
+            "build a separate profile for this environment, or edit its source if this is the same "
+            "environment under a new address"
+        )
+
+
+def _label(section: str, policy: dict[str, Any]) -> str:
+    kind = "agent policy" if section == "agent_policies" else "integration policy"
+    return f"{kind} {policy['name']!r} [{policy['id']}]"
+
+
+def _match_by_name(section: str, policy: dict[str, Any], remotes: dict[str, dict[str, Any]],
+                   claimed: set[str]) -> str | None:
+    """The Fleet policy push would update for a policy whose ID Fleet lacks.
+
+    Push falls back to the name, and for integrations also the package and an
+    agent policy they share. A Fleet policy another entry already matches by
+    ID is not offered twice.
+    """
+    if section == "agent_policies":
+        found = [item["id"] for item in remotes.values() if item["name"] == policy["name"]]
+    else:
+        found = [item["id"] for item in remotes.values() if item["name"] == policy["name"]
+                 and item["package"]["name"] == policy["package"]["name"]
+                 and set(item["policy_ids"]) & set(policy["policy_ids"])]
+    return found[0] if len(found) == 1 and found[0] not in claimed else None
+
+
+@dataclass(frozen=True)
+class FleetBuild:
+    """A Fleet profile built from Fleet's policies, and what a refresh changed."""
+
+    profile: dict[str, Any]
+    baseline: dict[str, Any]  # Fleet's snapshot, saved next to the profile
+    refreshed: bool = False
+    rematched: tuple[str, ...] = ()  # base policies matched to a Fleet policy with another ID
+    dropped: tuple[str, ...] = ()  # base policies Fleet no longer has, unedited since the snapshot
+    kept: tuple[str, ...] = ()  # base policies Fleet doesn't have: edited, or never in Fleet
+    duplicates: tuple[str, ...] = ()  # kept policies whose name Fleet uses for another policy
+
+    @property
+    def agents(self) -> int:
+        return len(self.profile["agent_policies"])
+
+    @property
+    def packages(self) -> int:
+        return len(self.profile["package_policies"])
+
+    @property
+    def secrets(self) -> bool:
+        return _contains_secret(self.profile)
 
     def describe(self) -> list[str]:
-        lines = [f"Fleet profile: {self.path}",
-                 f"  {self.agents} agent policies, {self.packages} integration policies; local edits retained."]
+        lines = [f"Fleet profile: {self.agents} agent policies, {self.packages} integration policies"]
+        if self.refreshed:
+            lines.append("  Refreshed from the base profile: settings edited since it was built are kept, "
+                         "the rest follow Fleet.")
+        for title, items in (
+            ("Matched by name to a Fleet policy with another ID", self.rematched),
+            ("Dropped: no longer in Fleet and not edited", self.dropped),
+            ("Kept although not in Fleet: edited locally, or not pushed yet", self.kept),
+        ):
+            if items:
+                lines.append(f"  {title}:")
+                lines += [f"    {item}" for item in items]
+        if self.duplicates:
+            lines.append("  Warning: Fleet has a policy of the same name as these kept policies, so push "
+                         "stops until you merge your edits into that one and remove them:")
+            lines += [f"    {item}" for item in self.duplicates]
         if self.secrets:
-            lines.append("  Opaque or masked secrets were redacted; destination secrets are preserved on push.")
+            lines.append("  Secret values are redacted; push keeps the values stored in Fleet for them.")
         return lines
 
 
-def pull_profile(client: Any, path: Path) -> PullResult:
-    """Pull the complete remote policy set and retain conflicting local edits."""
-    path = Path(path)
+def build_fleet_profile(
+    client: Any, *, source: dict[str, str], base: dict[str, Any] | None = None,
+    baseline: dict[str, Any] | None = None,
+) -> FleetBuild:
+    """Capture Fleet's policies as a profile; with a base, keep the base's local edits.
+
+    ``base`` is a profile built earlier from the same Kibana and space, and
+    ``baseline`` the Fleet snapshot saved with it. Base policies are matched to
+    Fleet's the way push matches them: by ID, then by name (integrations also
+    by package and agent policy). Settings edited since the snapshot win; the
+    rest follow Fleet. A base policy Fleet no longer has is dropped when it is
+    unchanged since the snapshot, and kept when edited or never seen in Fleet.
+    Without a snapshot, base values win wherever they are set.
+    """
     remote = _snapshot(client)
-    merged = copy.deepcopy(remote)
-    baseline_path = path.with_name(path.name + ".remote.yml")
-    if path.exists():
-        local = load_profile(path)
-        baseline = load_profile(baseline_path) if baseline_path.exists() else {"schema_version": 1, **{key: [] for key in SECTIONS}}
-        merged = {**local, "schema_version": 1}
-        for section in SECTIONS:
-            old = {item["id"]: item for item in baseline[section]}
-            remotes = {item["id"]: item for item in remote[section]}
-            locals_ = {item["id"]: item for item in local[section]}
-            values = []
-            for identifier in dict.fromkeys([*remotes, *locals_]):
-                if identifier not in locals_:
-                    values.append(copy.deepcopy(remotes[identifier]))
-                elif identifier not in remotes:
-                    values.append(copy.deepcopy(locals_[identifier]))
-                else:
-                    values.append(_three_way(old.get(identifier, _MISSING), remotes[identifier], locals_[identifier]))
-            merged[section] = sorted(values, key=lambda item: (item["name"].lower(), item["id"]))
-    merged = _validate(merged)
-    _atomic_yaml(path, merged, header=True)
-    _atomic_yaml(baseline_path, remote)
-    return PullResult(path, len(merged["agent_policies"]), len(merged["package_policies"]), _contains_secret(merged))
+    head = {"schema_version": 1, "source": dict(source)}
+    if base is None:
+        return FleetBuild(_validate({**head, **{section: remote[section] for section in SECTIONS}}), remote)
+    base = _validate(base)
+    check_source(base, source)
+    old = _validate(baseline) if baseline is not None else {"schema_version": 1}
+    merged: dict[str, Any] = {**head, **{key: copy.deepcopy(value) for key, value in base.items()
+                                        if key not in (*SECTIONS, "schema_version", "source")}}
+    rematched: list[str] = []
+    kept: list[str] = []
+    duplicates: list[str] = []
+    gone: dict[str, list[dict[str, Any]]] = {section: [] for section in SECTIONS}
+    agent_ids: dict[str, str] = {}  # base agent policy ID -> the Fleet policy it matched
+    for section in SECTIONS:
+        remotes = {item["id"]: item for item in remote[section]}
+        claimed = {item["id"] for item in base[section] if item["id"] in remotes}
+        snapshot = {item["id"]: item for item in old.get(section) or []}
+        locals_: dict[str, dict[str, Any]] = {}
+        previous: dict[str, dict[str, Any]] = {}
+        for item in base[section]:
+            local, before = copy.deepcopy(item), copy.deepcopy(snapshot.get(item["id"]))
+            if section == "package_policies":
+                for value in (local, before):
+                    if value is not None:
+                        value["policy_ids"] = list(dict.fromkeys(agent_ids.get(i, i) for i in value["policy_ids"]))
+            target = local["id"]
+            if target not in remotes:
+                match = _match_by_name(section, local, remotes, claimed)
+                if match is not None:
+                    claimed.add(match)
+                    rematched.append(f"{_label(section, local)} -> [{match}]")
+                    if section == "agent_policies":
+                        agent_ids[local["id"]] = match
+                    target = local["id"] = match
+                    if before is not None:
+                        before["id"] = match
+            locals_[target] = local
+            if before is not None:
+                previous[target] = before
+        values = []
+        for identifier in dict.fromkeys([*remotes, *locals_]):
+            local, fleet_copy = locals_.get(identifier), remotes.get(identifier)
+            if local is None:
+                values.append(copy.deepcopy(fleet_copy))
+            elif fleet_copy is None:
+                if previous.get(identifier) == local:
+                    gone[section].append(local)  # deleted in Fleet and not edited here
+                    continue
+                kept.append(_label(section, local))
+                if any(item["name"] == local["name"] for item in remotes.values()):
+                    duplicates.append(_label(section, local))
+                values.append(local)
+            else:
+                values.append(_three_way(previous.get(identifier, _MISSING), fleet_copy, local))
+        merged[section] = values
+    # An agent policy stays while a kept or merged integration policy still uses it.
+    used = {identifier for item in merged["package_policies"] for identifier in item["policy_ids"]}
+    for policy in gone["agent_policies"]:
+        if policy["id"] in used:
+            merged["agent_policies"].append(policy)
+            kept.append(_label("agent_policies", policy) + " (an integration policy uses it)")
+    dropped = [_label(section, policy) for section in SECTIONS for policy in gone[section]
+               if section == "package_policies" or policy["id"] not in used]
+    for section in SECTIONS:
+        merged[section] = sorted(merged[section], key=lambda item: (item["name"].lower(), item["id"]))
+    return FleetBuild(_validate(merged), remote, True, tuple(rematched), tuple(dropped), tuple(kept),
+                      tuple(duplicates))
+
+
+def load_base(path: Path) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """A Fleet profile and the Fleet snapshot saved with it, if any."""
+    sidecar = baseline_path(path)
+    return load_profile(path), (load_profile(sidecar) if sidecar.exists() else None)
+
+
+def write_build(path: Path, build: FleetBuild) -> None:
+    """Write the profile and, next to it, the Fleet snapshot a later refresh compares against."""
+    _atomic_yaml(path, build.profile, header=True)
+    _atomic_yaml(baseline_path(path), build.baseline)
+
+
+# Settings that may hold credentials. Their values never appear in a review or
+# changelog; only that they change. Names are matched per key, so the stream
+# path "streams[system.auth]" does not count.
+_SENSITIVE_NAME = re.compile(
+    r"pass(word|wd|phrase)?|secret|token|api[_-]?key|credential|private|cookie|session|auth"
+    r"|(^|[_.-])key($|[_.-])|^ssl$",
+    re.IGNORECASE,
+)
+_URL_CREDENTIALS = re.compile(r"://[^/\s:@]+:[^/\s@]+@")
+# Free-form YAML or text variables, such as "custom" or "processors", can embed
+# credentials under their own keys; such a value is hidden as a whole.
+_EMBEDDED_SECRET = re.compile(
+    r"^[\s-]*[\"']?[\w.-]*(pass(word|wd|phrase)?|secret|token|api[_-]?key|credential|private[_-]?key)"
+    r"[\w.-]*[\"']?\s*[:=]|\b(authorization|bearer)\b|-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    re.IGNORECASE | re.MULTILINE,
+)
+# Fleet generates these from the variables; they repeat values, secrets included.
+_GENERATED = frozenset({"compiled_input", "compiled_stream"})
+_IDENTITY_LISTS = ("inputs", "streams", "agent_features", "global_data_tags")
+SETTINGS_LIMIT = 15  # settings listed per policy unless the full review is requested
+
+
+@dataclass(frozen=True)
+class SettingChange:
+    """One leaf setting push changes; None means not set."""
+
+    path: str
+    before: Any
+    after: Any
+    secret: bool
+
+
+def _entry_label(item: dict[str, Any], kind: str, index: int) -> str:
+    try:
+        identity = _list_identity(item, kind)
+    except ToolError:
+        return str(index)
+    return "/".join(part for part in identity if part)
+
+
+def _settings(value: Any, path: str = "", *, secret: bool = False, field_name: str = "",
+              meta: bool = False) -> dict[str, tuple[Any, bool, bool]]:
+    """Leaf settings by readable path: (value, may hold a secret, variable metadata).
+
+    Inputs and streams are labelled by the identity push matches them on, and
+    a variable's value is listed under the variable's own path. Its type and
+    flags are metadata, worth showing only when the variable itself stays.
+    """
+    if isinstance(value, dict) and not value.get("isSecretRef"):
+        result: dict[str, tuple[Any, bool, bool]] = {}
+        for key, item in value.items():
+            if key in _GENERATED:
+                continue
+            child = f"{path}.{key}" if path else str(key)
+            hidden = secret or bool(_SENSITIVE_NAME.search(str(key)))
+            if field_name == "vars" and isinstance(item, dict):
+                hidden = hidden or item.get("type") == "password"
+                if "value" in item:
+                    result.update(_settings(item["value"], child, secret=hidden))
+                result.update(_settings({k: v for k, v in item.items() if k != "value"}, child,
+                                        secret=hidden, meta=True))
+            else:
+                result.update(_settings(item, child, secret=hidden, field_name=str(key), meta=meta))
+        return result
+    if isinstance(value, list) and field_name in _IDENTITY_LISTS and all(isinstance(item, dict) for item in value):
+        result = {}
+        for index, item in enumerate(value):
+            result.update(_settings(item, f"{path}[{_entry_label(item, field_name, index)}]", secret=secret, meta=meta))
+        return result
+    hidden = (secret or _contains_secret(value) or _opaque_secret(value)
+              or (isinstance(value, str) and bool(_URL_CREDENTIALS.search(value) or _EMBEDDED_SECRET.search(value))))
+    return {path: (copy.deepcopy(value), hidden, meta)}
 
 
 @dataclass
@@ -422,6 +657,31 @@ class FleetChange:
     target_id: str
     body: dict[str, Any]
     before: dict[str, Any] | None
+
+    @property
+    def kind(self) -> str:
+        return "agent policy" if self.section == "agent_policies" else "integration policy"
+
+    def settings(self) -> list[SettingChange]:
+        """Every leaf setting that differs between Fleet's copy and the push."""
+        before, after = _settings(self.before or {}), _settings(self.body)
+        changes = []
+        for path in dict.fromkeys([*after, *before]):
+            if (path in before) != (path in after) and (before.get(path) or after[path])[2]:
+                continue  # the type or flags of a variable that is itself added
+            old, old_secret, _ = before.get(path, (None, False, False))
+            new, new_secret, _ = after.get(path, (None, False, False))
+            if old != new:
+                changes.append(SettingChange(path, old, new, old_secret or new_secret))
+        return changes
+
+
+def _secret_change(change: SettingChange) -> str:
+    if change.before is None:
+        return "(secret value set; not shown)"
+    if change.after is None:
+        return "(secret value removed)"
+    return "(secret value changed; not shown)"
 
 
 @dataclass
@@ -434,17 +694,45 @@ class FleetPlan:
     def is_empty(self) -> bool:
         return not self.changes
 
-    def describe(self) -> list[str]:
-        lines = ["Fleet policies (complementary merge; local profile values win conflicts):"]
+    def summary(self) -> str:
+        """One line for the push overview."""
+        created = sum(change.action == "create" for change in self.changes)
+        updated = len(self.changes) - created
+        return f"agent and integration policies ({created} new, {updated} updated; {self.unchanged} unchanged)"
+
+    def describe(self, *, full: bool = False, color: bool = False) -> list[str]:
+        """Every planned policy change with the settings it changes.
+
+        Each setting reads in push direction: Fleet's value, then the value
+        push writes. Settings that may hold credentials only say that they
+        change. Without ``full``, long policies list their first settings.
+        """
+        from .diff import describe_change, describe_value
+        from .review import GREEN, YELLOW, paint
+
+        lines: list[str] = []
         for change in self.changes:
-            kind = "agent policy" if change.section == "agent_policies" else "integration policy"
-            name = change.body["name"]
-            changed = ""
-            if change.before is not None:
-                fields = sorted(key for key in change.body if change.body.get(key) != change.before.get(key))
-                changed = "; fields: " + ", ".join(fields)
-            lines.append(f"  {change.action.capitalize()} {kind} {name!r} [{change.target_id}]{changed}")
-        lines.append(f"  {len(self.changes)} change(s), {self.unchanged} unchanged; unrelated policies remain in Fleet.")
+            created = change.before is None
+            title = f"  {'Create' if created else 'Update'} {change.kind} {change.body['name']!r} [{change.target_id}]"
+            lines += ["", paint(title, GREEN if created else YELLOW, color)]
+            settings = change.settings()
+            shown = settings if full else settings[:SETTINGS_LIMIT]
+            width = min(max((len(item.path) for item in shown), default=0), 48)
+            for item in shown:
+                if item.secret:
+                    described = [_secret_change(item)]
+                elif created:
+                    described = describe_value(item.after, full=full, color=color)
+                else:
+                    described = describe_change(item.path, item.before, item.after, full=full, color=color)
+                if len(item.path) > width:
+                    lines.append(f"      {item.path}")
+                    lines += [f"      {'':<{width}}  {line}" for line in described]
+                else:
+                    lines.append(f"      {item.path:<{width}}  {described[0]}")
+                    lines += [f"      {'':<{width}}  {line}" for line in described[1:]]
+            if len(shown) < len(settings):
+                lines.append(f"      ... and {len(settings) - len(shown)} more setting(s) (use --diff to list all)")
         return lines
 
 
@@ -503,13 +791,19 @@ def plan_push(client: Any, profile: dict[str, Any] | Path) -> FleetPlan:
     remote_agents = client.agent_policies()
     remote_packages = client.package_policies()
     plan = FleetPlan()
-    targets = set()
+    targets: dict[tuple[str, str], dict[str, Any]] = {}
 
     def add(section: str, policy: dict[str, Any], existing: dict[str, Any] | None, desired: dict[str, Any]) -> None:
         target_id = existing["id"] if existing is not None else policy["id"]
         if (section, target_id) in targets:
-            raise ToolError("multiple local Fleet policies resolve to the same destination policy")
-        targets.add((section, target_id))
+            other = targets[(section, target_id)]
+            destination = existing["name"] if existing is not None else policy["name"]
+            raise ToolError(
+                f"the Fleet profile's {_label(section, other)} and {_label(section, policy)} resolve to the same "
+                f"destination policy {destination!r} [{target_id}]; remove the stale entry, or refresh the "
+                "profile with build_profile.py --fleet-base"
+            )
+        targets[(section, target_id)] = policy
         before = _editable(existing, section) if existing is not None else None
         body = merge_settings(before, desired) if before is not None else copy.deepcopy(desired)
         if _contains_marker(body):

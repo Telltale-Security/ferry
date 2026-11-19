@@ -31,7 +31,7 @@ library. Each Elastic version your configs use gets its own checkout in
 
 | Command | What it does | Details |
 |---|---|---|
-| `build_profile.py` | Reads which rules are enabled in Kibana and writes a profile that reproduces it, summarized by tag categories | [Profiles](docs/profiles.md#building-a-profile-from-kibana) |
+| `build_profile.py` | Reads which rules are enabled in Kibana and writes a profile that reproduces it, summarized by tag categories. With `sync_fleet: true`, also captures Fleet's policies in the Fleet profile. | [Profiles](docs/profiles.md#building-a-profile-from-kibana) |
 | `sync.py push` | Reviews the changes needed to make Kibana match the local rules and profile, then applies them after confirmation. Never deletes rules. | [Commands](docs/commands.md#syncpy-push) |
 | `sync.py pull` | Saves new custom rules from Kibana as local TOML files and reports rules changed there. Never overwrites local files. | [Commands](docs/commands.md#syncpy-pull) |
 | `sync.py update` | Fetches the newest Elastic rules for the config's version and pins them in `upstream.lock`. Add `--publish` to also publish a review branch in a separate rules repository. | [Upstream updates](docs/upstream-updates.md) |
@@ -44,7 +44,7 @@ The tools share per-environment configuration:
 
 - **Profiles** say which rules to enable and how to tune them in one environment. They're applied when rules are pushed, so rule files never change. See [Profiles](docs/profiles.md).
 - **Exception sync:** pull and push keep the exception lists attached to rules in sync with local YAML files, for custom and Elastic prebuilt rules. See [Exceptions](docs/exceptions.md).
-- **Fleet sync:** opt in with `sync_fleet: true` to pull and push agent and integration policies using a separate `fleet-profiles/` profile. Push merges settings and preserves unrelated remote configuration; local values win conflicts. See [Fleet policies](docs/fleet.md).
+- **Fleet sync:** opt in with `sync_fleet: true` to capture agent and integration policies in a separate `fleet-profiles/` profile with `build_profile.py`, and apply it with push. Push merges settings and preserves unrelated remote configuration; local values win conflicts. See [Fleet policies](docs/fleet.md).
 
 ## Configuration
 
@@ -159,7 +159,7 @@ troubleshooting.
 ### Typical workflow
 
 ```bash
-python build_profile.py --output profiles/acme.yml  # once: capture today's setup
+python build_profile.py                             # once: capture today's setup at the config's paths
 $EDITOR profiles/acme.yml                           # tune
 python validate.py rules                            # schema and queries
 python validate.py telemetry                        # data coverage

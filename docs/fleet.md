@@ -18,34 +18,56 @@ sync state are ignored by Git, like local rule profiles; the tracked
 [example](../fleet-profiles/example.yml) illustrates the format.
 
 ```bash
-python sync.py pull --config config.yml
+python build_profile.py --config config.yml   # capture Fleet's policies in the Fleet profile
 # Edit fleet-profiles/acme.yml, then review and apply:
 python sync.py push --config config.yml --dry-run
 python sync.py push --config config.yml
 ```
 
-Pull and push also process rules and exceptions when rule directories are
-configured. For a Fleet-only environment, set `rule_dirs: []` and omit `profile`.
-Fleet-only sync uses the lightweight HTTP client and does not download or load
-the Elastic detection-rules library.
+With `sync_fleet: true`, `build_profile.py` without output options builds the
+Fleet profile at the configured path, next to the rule profile at the config's
+`profile`. `--fleet-output PATH` builds only the Fleet profile, at that path.
 
-Use `--fleet-profile PATH` to select another Fleet profile for one run; this
-CLI path is relative to the working directory. `--no-fleet` skips Fleet for one
-run even when enabled in config. `--profile` always selects the detection rule
+Push also processes rules and exceptions when rule directories are configured.
+For a Fleet-only environment, set `rule_dirs: []` and omit `profile`. Fleet-only
+builds and pushes use the lightweight HTTP client and do not download or load
+the Elastic detection-rules library. `sync.py pull` doesn't read Fleet.
+
+Use `--fleet-profile PATH` to push another Fleet profile for one run; this CLI
+path is relative to the working directory. `--no-fleet` skips Fleet for one
+push even when enabled in config. `--profile` always selects the detection rule
 profile.
 
-## Pull and local edits
+## Building and refreshing the profile
 
-Pull reads every agent and integration policy in the selected Kibana space and
-writes their editable settings. Runtime counts, revisions and other server
-bookkeeping are excluded. A sidecar baseline records the last remote snapshot
-so later pulls can refresh settings that have not been edited locally. Local
-edits win when both sides changed the same setting. Local-only policies and
-settings are retained.
+`build_profile.py` reads every agent and integration policy in the Kibana space
+and writes their editable settings. Runtime counts, revisions and other server
+bookkeeping are excluded. The profile records the Kibana and space it was built
+from under `source`, and Fleet's snapshot is saved next to it as
+`<profile>.remote.yml`, such as `acme.yml.remote.yml`. Keep the two together
+when moving a workspace.
 
-The baseline is named `<profile>.remote.yml`, such as
-`acme.yml.remote.yml`. Keep the profile together with its sidecar when moving an existing workspace.
-Without the baseline, existing local values take precedence during pull.
+An existing profile is only replaced with `--overwrite`, which builds it anew.
+To refresh it instead, keeping your edits:
+
+```bash
+python build_profile.py --fleet-base fleet-profiles/acme.yml --overwrite
+```
+
+The refreshed profile goes to the configured path, or to `--fleet-output`.
+Settings you edited since the snapshot keep your values; the others follow
+Fleet. Policies are matched to Fleet's the way push matches them: by ID, then
+by name, and integration policies also by package and agent policy. A policy
+Fleet recreated under a new ID therefore keeps your edits. A policy Fleet no
+longer has is dropped if you haven't edited it, and kept if you have, or if it
+was never in Fleet because you haven't pushed it yet. The build lists what it
+matched, dropped and kept, and warns about kept policies whose name Fleet uses
+for another policy, because push stops on those.
+
+A refresh refuses a profile built from another Kibana or space: build a
+separate profile for each environment. If it is the same environment under a
+new address, edit `source` in the profile. Without the snapshot, the profile's
+values win wherever they are set.
 
 ## Complementary push
 
@@ -66,10 +88,42 @@ deletes it. Agent enrollment and assignments are not changed.
 
 Fleet changes share the rules push review, confirmation, `--dry-run`, `--force`
 and timestamped changelog. A redirected push remains a dry run unless
-`--force` is supplied. Fleet plan summaries list changed field paths rather
-than configuration values, keeping secret values out of the review and log.
-Errors return a nonzero status; some changes may already have been applied,
-so inspect the log and rerun after correcting the failure.
+`--force` is supplied. Errors return a nonzero status; some changes may
+already have been applied, so inspect the log and rerun after correcting the
+failure.
+
+### Reviewing Fleet changes
+
+The push overview counts the policies push creates and updates in a `Fleet`
+row. After the rule and exception changes, the review lists each policy with
+every setting push changes, Fleet's value first and then the value push
+writes:
+
+```text
+Fleet policies (1): push merges the Fleet profile into Fleet; local profile values win conflicts.
+  Per setting: Fleet's value -> the value push writes. Unrelated policies, inputs and streams stay as they are.
+
+  Update integration policy 'Linux system' [pkg-1]
+      inputs[logfile/system].enabled                    true -> false
+      inputs[logfile/system].streams[system.auth/logs].vars.paths
+                                                        +/var/log/secure
+      vars.api_key                                      (secret value changed; not shown)
+```
+
+Inputs are labelled by type and policy template, and streams by dataset and
+type, the identities push matches them on. A new policy lists the settings it
+is created with. Printed previews show the first 15 settings per policy;
+`--diff`, the viewer and the changelog show every setting.
+
+Settings that may hold credentials only say that they change, never their
+values: `password` variables, Fleet secret references, masked values,
+settings whose names suggest a credential (such as `password`, `token`,
+`api_key`, `key` or `ssl`), URLs with embedded credentials, and text or YAML
+values that contain a credential-like key such as `password:`, an
+`Authorization` or `Bearer` header, or a private key. Fleet's
+generated `compiled_input` and `compiled_stream` configuration is never shown.
+Other values, such as hosts and paths, do appear in the review and in
+changelogs, so treat `changelogs/` like your Fleet profiles.
 
 ## Dependencies and shared settings
 
@@ -88,13 +142,13 @@ Managed and preconfigured resources cannot be silently overridden.
 Use the existing Kibana URL, space and TLS configuration. An API key is
 optional: without one, use the interactive browser login described in
 [Authentication](authentication.md). A proxy login redirect also activates
-browser authentication when a key is configured. Pull needs
+browser authentication when a key is configured. Building the profile needs
 Fleet read privileges in that space; push needs Fleet policy write privileges
 and permission to read referenced settings and installed integrations. An
 authentication or permission failure is reported directly.
 
 Integration variables may contain plaintext credentials. Treat local profiles
-and their baseline as sensitive files. Pull replaces opaque stored secret
+and their snapshot as sensitive files. The build replaces opaque stored secret
 references and masked values with `__FLEET_SECRET_REDACTED__`. Updating an
 existing policy preserves the destination secret for those markers; creating a
 policy with an unresolved marker fails until a valid local value is supplied.

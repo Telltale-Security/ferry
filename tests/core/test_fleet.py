@@ -108,6 +108,17 @@ class FleetTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertTrue(fleet.apply_plan(client, plan))
 
+    SOURCE = {"kibana": "https://kibana.example", "space": "default"}
+
+    def build(self, client, *, source=None):
+        """Build the profile at self.path, refreshing it from itself when it exists."""
+        base = baseline = None
+        if self.path.exists():
+            base, baseline = fleet.load_base(self.path)
+        result = fleet.build_fleet_profile(client, source=source or self.SOURCE, base=base, baseline=baseline)
+        fleet.write_build(self.path, result)
+        return result
+
     def test_default_path_is_host_and_space_specific(self):
         config = SimpleNamespace(fleet_profile=None, kibana_url="https://kibana.example:5601", cloud_id=None,
                                  kibana_space="Blue team", workspace=Workspace(self.root))
@@ -122,12 +133,12 @@ class FleetTests(unittest.TestCase):
         self.apply(client, plan)
         self.assertEqual(client.writes, [])
 
-    def test_pull_is_portable_private_and_push_is_noop(self):
+    def test_build_is_portable_private_and_push_is_noop(self):
         package = integration(version="WzE0MzAzLDJd", revision=9, created_by="elastic")
         package["inputs"][0]["id"] = "source-input"
         package["inputs"][0]["streams"][0].update(id="source-stream", compiled_stream={"generated": True})
         client = FakeFleet([agent(revision=19, agents=4, status="active")], [package])
-        result = fleet.pull_profile(client, self.path)
+        result = self.build(client)
         local = fleet.load_profile(self.path)
         self.assertNotIn("revision", local["agent_policies"][0])
         self.assertNotIn("version", local["package_policies"][0])
@@ -138,24 +149,95 @@ class FleetTests(unittest.TestCase):
         self.assertEqual((result.agents, result.packages), (1, 1))
         self.assertTrue(fleet.plan_push(client, local).is_empty)
 
-    def test_pull_refreshes_unedited_fields_but_local_conflicts_win(self):
+    def test_refresh_updates_unedited_fields_but_local_conflicts_win(self):
         client = FakeFleet([agent(description="original")], [integration()])
-        fleet.pull_profile(client, self.path)
+        self.build(client)
         local = fleet.load_profile(self.path)
         local["agent_policies"][0]["description"] = "local change"
         self.write(local)
         client.agents["agent-1"]["description"] = "remote conflict"
         client.agents["agent-1"]["namespace"] = "new-remote-namespace"
-        fleet.pull_profile(client, self.path)
+        self.build(client)
         saved = fleet.load_profile(self.path)
         self.assertEqual(saved["agent_policies"][0]["description"], "local change")
         self.assertEqual(saved["agent_policies"][0]["namespace"], "new-remote-namespace")
 
-    def test_pull_retains_local_only_policies_and_adds_remote_ones(self):
+    def test_refresh_keeps_policies_never_in_fleet_and_adds_fleets(self):
         self.write(profile([agent("local-only", "Custom")]))
-        fleet.pull_profile(FakeFleet([agent()]), self.path)
+        self.build(FakeFleet([agent()]))
         saved = fleet.load_profile(self.path)
         self.assertEqual({item["id"] for item in saved["agent_policies"]}, {"local-only", "agent-1"})
+
+    def test_build_records_its_source_which_push_ignores(self):
+        client = FakeFleet([agent()])
+        self.build(client)
+        saved = fleet.load_profile(self.path)
+        self.assertEqual(saved["source"], self.SOURCE)
+        self.assertEqual(fleet.load_profile(fleet.baseline_path(self.path))["agent_policies"][0]["id"], "agent-1")
+        self.assertTrue(fleet.plan_push(client, saved).is_empty)
+
+    def test_refresh_from_another_environment_is_refused(self):
+        self.build(FakeFleet([agent()]))
+        for source in ({"kibana": "https://other.example", "space": "default"},
+                       {"kibana": "https://kibana.example", "space": "blue"}):
+            with self.subTest(source=source), self.assertRaisesRegex(ToolError, "built from https://kibana.example"):
+                self.build(FakeFleet([agent()]), source=source)
+        # The same Kibana written differently is the same environment.
+        self.build(FakeFleet([agent()]), source={"kibana": "HTTPS://Kibana.Example/", "space": "default"})
+
+    def test_refresh_drops_policies_fleet_no_longer_has_unless_edited(self):
+        client = FakeFleet([agent(), agent("agent-2", "Old"), agent("agent-3", "Edited")])
+        self.build(client)
+        local = fleet.load_profile(self.path)
+        local["agent_policies"][0]["description"] = "kept edit"  # sorted by name: Edited first
+        self.write(local)
+        del client.agents["agent-2"], client.agents["agent-3"]
+        result = self.build(client)
+        saved = fleet.load_profile(self.path)
+        self.assertEqual({item["id"] for item in saved["agent_policies"]}, {"agent-1", "agent-3"})
+        self.assertEqual(result.dropped, ("agent policy 'Old' [agent-2]",))
+        self.assertEqual(result.kept, ("agent policy 'Edited' [agent-3]",))
+        self.assertIn("Dropped: no longer in Fleet and not edited", "\n".join(result.describe()))
+
+    def test_refresh_matches_recreated_policies_by_name_like_push(self):
+        self.build(FakeFleet([agent()], [integration()]))
+        local = fleet.load_profile(self.path)
+        local["agent_policies"][0]["description"] = "local edit"
+        self.write(local)
+        # Fleet's policies were recreated: same names, new IDs.
+        client = FakeFleet([agent("agent-2")], [integration("pkg-2", parents=["agent-2"])])
+        result = self.build(client)
+        saved = fleet.load_profile(self.path)
+        self.assertEqual([item["id"] for item in saved["agent_policies"]], ["agent-2"])
+        self.assertEqual([(item["id"], item["policy_ids"]) for item in saved["package_policies"]],
+                         [("pkg-2", ["agent-2"])])
+        self.assertEqual(saved["agent_policies"][0]["description"], "local edit")
+        self.assertEqual(result.rematched, ("agent policy 'Linux' [agent-1] -> [agent-2]",
+                                            "integration policy 'Linux system' [pkg-1] -> [pkg-2]"))
+        self.assertEqual((result.dropped, result.kept, result.duplicates), ((), (), ()))
+        plan = fleet.plan_push(client, saved)
+        self.assertEqual([(change.action, change.target_id) for change in plan.changes], [("update", "agent-2")])
+
+    def test_refresh_warns_about_kept_duplicates_of_fleet_policies(self):
+        # A profile from the old pull: a stale entry with no snapshot, next to Fleet's current one.
+        self.write(profile([agent("stale"), agent("agent-2")]))
+        result = self.build(FakeFleet([agent("agent-2")]))
+        self.assertEqual(result.kept, ("agent policy 'Linux' [stale]",))
+        self.assertEqual(result.duplicates, ("agent policy 'Linux' [stale]",))
+        self.assertIn("push stops until you merge your edits", "\n".join(result.describe()))
+
+    def test_refresh_keeps_an_agent_policy_a_kept_integration_uses(self):
+        client = FakeFleet([agent(), agent("agent-2", "Old")], [integration(parents=["agent-2"])])
+        self.build(client)
+        local = fleet.load_profile(self.path)
+        local["package_policies"][0]["description"] = "edited"
+        self.write(local)
+        client.agents.pop("agent-2"), client.packages.pop("pkg-1")
+        result = self.build(client)
+        saved = fleet.load_profile(self.path)
+        self.assertEqual({item["id"] for item in saved["agent_policies"]}, {"agent-1", "agent-2"})
+        self.assertIn("agent policy 'Old' [agent-2] (an integration policy uses it)", result.kept)
+        self.assertEqual(result.dropped, ())
 
     def test_complementary_push_preserves_unrelated_and_merges_nested_settings(self):
         target = integration()
@@ -240,15 +322,15 @@ class FleetTests(unittest.TestCase):
             fleet.plan_push(client, profile(packages=[local]))
         self.assertEqual(client.writes, [])
 
-    def test_pull_aligns_optional_qualifiers_while_retaining_local_edit(self):
+    def test_refresh_aligns_optional_qualifiers_while_retaining_local_edit(self):
         client = FakeFleet([agent()], [integration()])
-        fleet.pull_profile(client, self.path)
+        self.build(client)
         local = fleet.load_profile(self.path)
         local["package_policies"][0]["inputs"][0]["streams"][0]["enabled"] = False
         self.write(local)
         client.packages["pkg-1"]["inputs"][0].pop("policy_template")
         client.packages["pkg-1"]["inputs"][0]["streams"][0]["data_stream"].pop("type")
-        fleet.pull_profile(client, self.path)
+        self.build(client)
         saved = fleet.load_profile(self.path)["package_policies"][0]["inputs"]
         self.assertEqual(len(saved), 1)
         self.assertEqual(len(saved[0]["streams"]), 1)
@@ -290,8 +372,11 @@ class FleetTests(unittest.TestCase):
 
     def test_two_local_policies_cannot_target_one_remote(self):
         client = FakeFleet([agent("existing")])
-        with self.assertRaisesRegex(ToolError, "same destination"):
+        with self.assertRaisesRegex(ToolError, "same destination") as raised:
             fleet.plan_push(client, profile([agent("a"), agent("b")]))
+        self.assertIn("agent policy 'Linux' [a] and agent policy 'Linux' [b]", str(raised.exception))
+        self.assertIn("'Linux' [existing]", str(raised.exception))
+        self.assertIn("build_profile.py --fleet-base", str(raised.exception))
 
     def test_installed_package_preflight_fails_before_any_writes(self):
         client = FakeFleet()
@@ -318,7 +403,7 @@ class FleetTests(unittest.TestCase):
     def test_config_id_objects_are_not_mistaken_for_secret_refs(self):
         package = integration(vars={"resource": {"value": {"id": "ordinary-resource"}}})
         client = FakeFleet([agent()], [package])
-        fleet.pull_profile(client, self.path)
+        self.build(client)
         saved = fleet.load_profile(self.path)
         self.assertEqual(saved["package_policies"][0]["vars"]["resource"]["value"], {"id": "ordinary-resource"})
 
@@ -355,10 +440,10 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(body["agent_features"], [{"name": "a", "enabled": False}, {"name": "b", "enabled": True}])
         self.assertEqual(body["global_data_tags"], [{"name": "env", "value": "local"}, {"name": "owner", "value": "ops"}])
 
-    def test_secret_refs_are_redacted_on_pull_and_preserved_on_update(self):
+    def test_secret_refs_are_redacted_on_build_and_preserved_on_update(self):
         package = integration(vars={"api_key": {"type": "password", "value": {"id": "secret-reference", "isSecretRef": True}}})
         client = FakeFleet([agent()], [package])
-        result = fleet.pull_profile(client, self.path)
+        result = self.build(client)
         saved = fleet.load_profile(self.path)
         self.assertTrue(result.secrets)
         self.assertNotIn("secret-reference", self.path.read_text())
@@ -368,6 +453,98 @@ class FleetTests(unittest.TestCase):
         self.assertEqual(plan.changes[0].body["vars"]["api_key"]["value"], {"id": "secret-reference", "isSecretRef": True})
         self.assertNotIn("secret-reference", "\n".join(plan.describe()))
         self.apply(client, plan)
+
+    def test_review_shows_each_changed_setting_with_both_values(self):
+        remote = integration(vars={"hosts": {"type": "text", "value": ["https://old:9200"]}})
+        local = integration(
+            vars={"hosts": {"type": "text", "value": ["https://new:9200"]}},
+            inputs=[{"type": "logfile", "policy_template": "system", "enabled": False,
+                     "streams": [stream(vars={"paths": {"type": "text", "value": ["/var/log/secure"]}})]}],
+        )
+        plan = fleet.plan_push(FakeFleet([agent()], [remote]), profile(packages=[local]))
+
+        settings = {item.path: (item.before, item.after) for item in plan.changes[0].settings()}
+        self.assertEqual(settings, {
+            "inputs[logfile/system].enabled": (True, False),
+            "inputs[logfile/system].streams[system.auth/logs].vars.paths": (None, ["/var/log/secure"]),
+            "vars.hosts": (["https://old:9200"], ["https://new:9200"]),
+        })
+        text = "\n".join(plan.describe())
+        self.assertIn("  Update integration policy 'Linux system' [pkg-1]", text)
+        self.assertIn("inputs[logfile/system].enabled", text)
+        self.assertIn("true -> false", text)
+        self.assertIn("+/var/log/secure", text)
+        self.assertIn("+https://new:9200  -https://old:9200", text)
+        self.assertEqual(plan.summary(), "agent and integration policies (0 new, 1 updated; 0 unchanged)")
+
+    def test_review_never_shows_secret_values(self):
+        remote = integration(vars={
+            "api_key": {"type": "text", "value": "remote-api-key"},
+            "password": {"type": "password", "value": "remote-password"},
+            "stored": {"type": "password", "value": {"id": "secret-reference", "isSecretRef": True}},
+            "hosts": {"type": "text", "value": "https://user:remote-url-pass@old:9200"},
+            "ssl": {"type": "yaml", "value": "key: remote-private-key"},
+        })
+        local = integration(vars={
+            "api_key": {"type": "text", "value": "local-api-key"},
+            "password": {"type": "password", "value": "local-password"},
+            "stored": {"type": "password", "value": "new-stored-secret"},
+            "hosts": {"type": "text", "value": "https://user:local-url-pass@new:9200"},
+            "ssl": {"type": "yaml", "value": "key: local-private-key"},
+            "token": {"value": "brand-new-token"},
+        })
+        client = FakeFleet([agent()], [remote])
+        plan = fleet.plan_push(client, profile(packages=[local]))
+
+        secrets = {item.path for item in plan.changes[0].settings() if item.secret}
+        self.assertEqual(secrets, {"vars.api_key", "vars.password", "vars.stored", "vars.hosts", "vars.ssl",
+                                   "vars.token"})
+        for full in (False, True):
+            text = "\n".join(plan.describe(full=full))
+            for value in ("api-key", "password\n", "remote-password", "local-password", "secret-reference",
+                          "new-stored-secret", "url-pass", "private-key", "brand-new-token"):
+                self.assertNotIn(value, text)
+            self.assertIn("(secret value changed; not shown)", text)
+            self.assertIn("(secret value set; not shown)", text)
+        # Free-form YAML can embed credentials under its own keys.
+        for embedded in ("server.limits:\n  password: yaml-pass\n", "headers:\n  Authorization: Bearer yaml-pass\n",
+                         "- add_fields:\n    fields:\n      \"api_key\": yaml-pass\n", "token=yaml-pass",
+                         "-----BEGIN RSA PRIVATE KEY-----\nyaml-pass\n"):
+            plan = fleet.plan_push(FakeFleet([agent()], [integration()]), profile(packages=[
+                integration(vars={"custom": {"type": "yaml", "value": embedded}})]))
+            with self.subTest(embedded=embedded):
+                self.assertNotIn("yaml-pass", "\n".join(plan.describe(full=True)))
+                self.assertTrue(plan.changes[0].settings()[0].secret)
+        plain = fleet.plan_push(FakeFleet([agent()], [integration()]), profile(packages=[
+            integration(vars={"processors": {"type": "yaml", "value": "- drop_fields:\n    fields: [host.ip]\n"}})]))
+        self.assertIn("drop_fields", "\n".join(plain.describe(full=True)))
+        # Fleet's generated stream configuration repeats variable values.
+        compiled = integration(inputs=[{"type": "logfile", "policy_template": "system", "enabled": True,
+                                        "streams": [stream(compiled_stream={"password": "compiled-secret"})]}])
+        plan = fleet.plan_push(FakeFleet([agent()], [compiled]), profile(packages=[integration(description="x")]))
+        self.assertNotIn("compiled-secret", "\n".join(plan.describe(full=True)))
+
+    def test_review_lists_the_settings_of_new_policies(self):
+        plan = fleet.plan_push(FakeFleet(), profile([agent(description="Linux servers")]))
+
+        text = "\n".join(plan.describe())
+        self.assertIn("  Create agent policy 'Linux' [agent-1]", text)
+        self.assertIn("description", text)
+        self.assertIn("Linux servers", text)
+        self.assertIn("monitoring_enabled  logs, metrics", text)
+        self.assertNotIn("(not set)", text)
+
+    def test_long_reviews_are_truncated_unless_full(self):
+        many = {f"setting_{index:02}": {"type": "text", "value": f"value-{index}"} for index in range(20)}
+        plan = fleet.plan_push(FakeFleet([agent()], [integration()]), profile(packages=[integration(vars=many)]))
+
+        short = "\n".join(plan.describe())
+        self.assertIn("vars.setting_14", short)
+        self.assertNotIn("vars.setting_15", short)
+        self.assertIn("... and 5 more setting(s) (use --diff to list all)", short)
+        full = "\n".join(plan.describe(full=True))
+        self.assertIn("vars.setting_19", full)
+        self.assertNotIn("more setting(s)", full)
 
     def test_new_secret_marker_on_existing_policy_is_rejected(self):
         client = FakeFleet([agent()], [integration()])

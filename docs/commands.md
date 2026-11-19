@@ -72,8 +72,8 @@ fallback.
 
 Pull also brings the local exception files up to date; see
 [Exceptions](exceptions.md).
-With `sync_fleet: true`, it also saves Fleet agent and integration policies to
-the separate Fleet profile while preserving local edits; see [Fleet policies](fleet.md).
+Pull doesn't read Fleet policies: `build_profile.py` builds and refreshes the
+Fleet profile; see [Fleet policies](fleet.md#building-and-refreshing-the-profile).
 
 | Option | Effect |
 |---|---|
@@ -173,6 +173,7 @@ Pushing the rules the profile enables (--all pushes every rule)
 | Not pushed | Rules the profile disables that aren't in Kibana (`--all` or `--create-missing` creates them disabled) |
 | Untouched | Kibana rules that aren't in the rule directories |
 | Exceptions | Exception list changes; see [Exceptions](exceptions.md) |
+| Fleet | Agent and integration policies push creates or updates, with `sync_fleet: true`; the review lists every changed setting. See [Reviewing Fleet changes](fleet.md#reviewing-fleet-changes) |
 
 Each section then lists its rules. The viewer includes every rule and full
 field diffs. Printed previews show the first 20 rules per section;

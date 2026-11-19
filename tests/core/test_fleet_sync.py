@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from dataclasses import dataclass, replace
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from detection_tooling import ToolError
 from detection_tooling.commands import sync
@@ -19,7 +19,14 @@ from detection_tooling.workspace import Workspace
 class FleetPlan:
     is_empty: bool = False
 
-    def describe(self):
+    @property
+    def changes(self):
+        return [] if self.is_empty else ["agent policy"]
+
+    def summary(self):
+        return "agent and integration policies (1 new, 0 updated; 0 unchanged)"
+
+    def describe(self, *, full=False, color=False):
         return ["Create agent policy: Test Linux; fields: namespace"]
 
 
@@ -56,6 +63,32 @@ class FleetSyncTests(unittest.TestCase):
     def push(self, *arguments, config=None):
         args = sync.parse_args(["push", *arguments])
         return sync.push(config or self.config, args)
+
+    def review(self, plan, **options):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            sync.print_plan(plan, push_all=False, has_profile=True, **options)
+        return output.getvalue()
+
+    def test_review_shows_fleet_settings_before_the_rules_push_leaves_alone(self):
+        from detection_tooling import fleet
+
+        change = fleet.FleetChange("agent_policies", "update", "agent-1", "agent-1",
+                                   {"name": "Linux", "description": "new"}, {"name": "Linux", "description": "old"})
+        plan = sync.PushPlan(not_pushed=[sync.Change("rule-1", "Some rule", False)],
+                             fleet=fleet.FleetPlan(changes=[change], unchanged=2))
+
+        text = self.review(plan, verbose=True)
+        self.assertIn("  Fleet          1  agent and integration policies (0 new, 1 updated; 2 unchanged)", text)
+        self.assertIn("  Update agent policy 'Linux' [agent-1]", text)
+        self.assertIn("      description  old -> new", text)
+        self.assertLess(text.index("Fleet policies (1)"), text.index("Not pushed (1)"))
+        self.assertIn("Use --diff to see every changed setting", text)
+        self.assertNotIn("Use --diff to see every changed setting", self.review(plan, verbose=True, full_diff=True))
+
+        unchanged = self.review(sync.PushPlan(fleet=fleet.FleetPlan(unchanged=3)), verbose=False)
+        self.assertIn("  Fleet          0  agent and integration policies (0 new, 0 updated; 3 unchanged)", unchanged)
+        self.assertNotIn("Fleet policies (", unchanged)
 
     def test_default_disabled_empty_rule_push_makes_no_fleet_requests(self):
         self.rule_loader.side_effect = None
@@ -161,14 +194,16 @@ class FleetSyncTests(unittest.TestCase):
         self.applier.assert_not_called()
         self.assertFalse(self.config.workspace.changelogs.exists())
 
-    def test_fleet_only_pull_skips_rules_and_saves_separate_profile(self):
-        result = Mock()
-        result.describe.return_value = ["Saved Fleet profile"]
-        with patch.object(sync.fleet_sync, "pull_profile", return_value=result) as pull:
-            self.assertEqual(sync.pull(self.config, sync.parse_args(["pull", "--yes"])), 0)
-        pull.assert_called_once_with(self.client, self.profile)
+    def test_fleet_only_pull_points_to_build_profile_without_reading_fleet(self):
+        with self.assertRaisesRegex(ToolError, "build_profile.py builds the Fleet profile"):
+            sync.pull(self.config, sync.parse_args(["pull", "--yes"]))
+        self.factory.assert_not_called()
         self.rule_loader.assert_not_called()
         self.rule_client.assert_not_called()
+
+    def test_pull_no_longer_takes_fleet_options(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            sync.parse_args(["pull", "--no-fleet"])
 
     def test_main_fleet_only_never_fetches_an_elastic_checkout(self):
         config = self.root / "config.yml"

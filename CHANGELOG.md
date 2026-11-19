@@ -12,9 +12,20 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
   creates every local rule that is missing from Kibana. New rules start
   disabled unless the profile enables them, whatever their rule file says.
   `--no-create-missing` turns the setting off for one run.
+- The push review shows every Fleet policy setting push changes, with Fleet's
+  value and the value push writes, and the overview counts Fleet changes.
+  Settings that may hold credentials only say that they change.
 
 ### Changed
 
+- Fleet profiles are built by `build_profile.py` instead of `sync.py pull`:
+  `--fleet-output` builds one and `--fleet-base` refreshes one, keeping local
+  edits. A profile records the Kibana and space it came from, and a refresh
+  from another environment is refused. Refreshing matches policies the way
+  push does and drops policies Fleet no longer has unless they were edited.
+- `build_profile.py` writes to the config's `profile` and, with
+  `sync_fleet: true`, its Fleet profile path when no output is given. Existing
+  files are only replaced with `--overwrite`.
 - `build_profile.py` disables local rules that are absent from Kibana by
   default; `--keep-missing` restores the previous behavior.
   `build_profile_from_states` now defaults to `disable_missing=True`.
@@ -35,6 +46,12 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 - Reading Kibana rules with the read client sorts the pages by name. Unsorted,
   rules that ran between two page requests moved in the listing, so spaces
   with more than 1000 rules intermittently failed with "duplicate rule_id".
+- Pulling a new environment into an existing Fleet profile kept the old
+  environment's policies, so push stopped with "multiple local Fleet policies
+  resolve to the same destination policy". That error now names both entries
+  and the policy they match.
+- The Fleet part of the push review came after the full lists of rules push
+  leaves alone, and repeated its heading; it now follows the other changes.
 
 ## 0.1.0 - 2026-11-15
 

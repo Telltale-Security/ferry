@@ -1,16 +1,27 @@
-"""Build a profile from the enabled/disabled state of the rules in Kibana."""
+"""Build profiles from Kibana: which detection rules are enabled, and Fleet's policies.
+
+Without output options, the rule profile goes to the config's profile and,
+with sync_fleet: true, the Fleet profile to the config's Fleet profile path.
+An existing file is only replaced with --overwrite. --base and --fleet-base
+refresh a profile, keeping what was edited in it.
+"""
 
 from __future__ import annotations
 
 import argparse
 import copy
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
 
 from detection_tooling import ToolError
+from detection_tooling import fleet as fleet_sync
 from detection_tooling.cli import add_common_arguments, load, read_connection, resolve_cli_path, run
 from detection_tooling.build import build_profile_from_states
 from detection_tooling.client import fetch_rules, kibana_client
+from detection_tooling.config import Config
 from detection_tooling.elastic import kibana_target
+from detection_tooling.fleet_client import fleet_client
 from detection_tooling.grouping import describe_where
 from detection_tooling.profiles import load_profile, profile_enabled_states, write_profile
 from detection_tooling.rules import load_rules
@@ -22,37 +33,77 @@ HEADER = (
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", required=True, help="profile file to write")
-    parser.add_argument(
-        "--base", help="existing profile whose match entries, defaults and tuning are kept",
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    rules = parser.add_argument_group("rule profile")
+    rules.add_argument("--output", metavar="PATH", help="rule profile to write (default: the config's profile)")
+    rules.add_argument(
+        "--base", metavar="PATH", help="existing rule profile whose match entries, defaults and tuning are kept",
     )
-    parser.add_argument(
+    rules.add_argument(
         "--name", help="profile name (default: the base profile's name or the output file name)",
     )
-    add_common_arguments(parser, profile=False)
-    parser.add_argument(
+    rules.add_argument(
         "--no-group", action="store_true",
         help="keep an explicit enabled/disabled override for every captured rule",
     )
-    parser.add_argument(
+    rules.add_argument(
         "--keep-missing", action="store_true",
         help="let local rules that are absent from Kibana keep the state their rule file and the base "
              "profile give them, usually enabled (default: disable them, as Kibana does not run them)",
     )
-    parser.add_argument("--overwrite", action="store_true", help="replace an existing output file")
+    fleet = parser.add_argument_group("Fleet profile")
+    fleet.add_argument(
+        "--fleet-output", metavar="PATH",
+        help="Fleet profile to write (default with sync_fleet: true: the config's fleet_profile, "
+             "else fleet-profiles/<Kibana host>/<space>.yml)",
+    )
+    fleet.add_argument(
+        "--fleet-base", metavar="PATH",
+        help="existing Fleet profile, built from the same Kibana and space, whose local edits are kept; "
+             "Fleet's current policies fill in the rest",
+    )
+    add_common_arguments(parser, profile=False)
+    parser.add_argument(
+        "--overwrite", action="store_true",
+        help="replace existing output files; refreshing a profile in place with --base or --fleet-base needs it too",
+    )
     return parser.parse_args(argv)
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    args = parse_args(argv)
-    output = resolve_cli_path(args.output)
-    if output.is_dir():
-        raise ToolError(f"output is a directory: {output}")
-    if output.exists() and not args.overwrite:
-        raise ToolError(f"output already exists: {output}; use --overwrite to replace it")
+def _outputs(args: argparse.Namespace, config: Config) -> tuple[Path | None, Path | None]:
+    """Which profiles to build, and where: the options given, else the config's paths."""
+    rule_options = args.output is not None or args.base is not None
+    fleet_options = args.fleet_output is not None or args.fleet_base is not None
+    implicit = not rule_options and not fleet_options
+    rules_output = fleet_output = None
+    if rule_options or (implicit and config.profile is not None):
+        rules_output = resolve_cli_path(args.output) if args.output else config.profile
+        if rules_output is None:
+            raise ToolError("no rule profile to write: pass --output or set profile in the config")
+    if fleet_options or (implicit and config.sync_fleet):
+        fleet_output = resolve_cli_path(args.fleet_output) if args.fleet_output else fleet_sync.default_profile(config)
+    if rules_output is None and fleet_output is None:
+        raise ToolError(
+            "nothing to build: pass --output for a rule profile or --fleet-output for a Fleet profile, "
+            "or set profile or sync_fleet: true in the config"
+        )
+    if rules_output is not None and rules_output == fleet_output:
+        raise ToolError(f"the rule profile and the Fleet profile need separate files, not both {rules_output}")
+    return rules_output, fleet_output
 
-    config = load(args, elastic=False)
+
+def _check_output(path: Path, label: str, base_option: str, overwrite: bool) -> None:
+    if path.is_dir():
+        raise ToolError(f"{label} output is a directory: {path}")
+    if path.exists() and not overwrite:
+        raise ToolError(
+            f"{label} already exists: {path}; use --overwrite to build a new one, "
+            f"or {base_option} {path} --overwrite to refresh it"
+        )
+
+
+def _build_rules(args: argparse.Namespace, config: Config, output: Path) -> Callable[[], None]:
+    """Capture Kibana's rule states; returns the function that writes the profile."""
     base = load_profile(resolve_cli_path(args.base)) if args.base else None
     if args.keep_missing and not config.rule_dirs:
         raise ToolError("--keep-missing requires local rule directories")
@@ -92,14 +143,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             action = "enable " if entry["set"]["enabled"] else "disable"
             print(f"  {action}  {describe_where(entry['where'])}")
 
-    # Local definitions are what gets pushed, so their names take priority.
-    rule_names = {rule_id: rule.get("name") for rule_id, rule in snapshot.items()}
-    rule_names.update({rule.id: rule.name for rule in local_rules})
-    try:
-        write_profile(output, data, overwrite=args.overwrite, rule_names=rule_names, header=HEADER)
-    except OSError as exc:
-        raise ToolError(f"could not write profile: {exc}") from exc
-
     enabled_count = result.enabled_count
     print(
         f"Captured {len(states)} Kibana rule(s): {enabled_count} enabled, "
@@ -124,7 +167,60 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Local-only rules: {len(missing_ids)} absent from Kibana; {behavior}.")
     else:
         print("No rule directories configured; grouped using the tags Kibana returned.")
-    print(f"Profile written to {output}")
+
+    # Local definitions are what gets pushed, so their names take priority.
+    rule_names: dict[str, Any] = {rule_id: rule.get("name") for rule_id, rule in snapshot.items()}
+    rule_names.update({rule.id: rule.name for rule in local_rules})
+
+    def write() -> None:
+        write_profile(output, data, overwrite=args.overwrite, rule_names=rule_names, header=HEADER)
+
+    return write
+
+
+def _build_fleet(args: argparse.Namespace, config: Config, output: Path) -> Callable[[], None]:
+    """Capture Fleet's policies; returns the function that writes the profile and its snapshot."""
+    source = fleet_sync.source_of(config)
+    base = baseline = None
+    if args.fleet_base:
+        base, baseline = fleet_sync.load_base(resolve_cli_path(args.fleet_base))
+        fleet_sync.check_source(base, source)  # before reading Fleet at all
+    print(f"Reading Fleet policies from {kibana_target(config)} ...")
+    build = fleet_sync.build_fleet_profile(fleet_client(config), source=source, base=base, baseline=baseline)
+    for line in build.describe():
+        print(line)
+
+    def write() -> None:
+        if output.exists() and not args.overwrite:
+            raise ToolError(f"Fleet profile already exists: {output}; use --overwrite to replace it")
+        fleet_sync.write_build(output, build)
+
+    return write
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = parse_args(argv)
+    config = load(args, elastic=False)
+    rules_output, fleet_output = _outputs(args, config)
+    if rules_output is not None:
+        _check_output(rules_output, "rule profile", "--base", args.overwrite)
+    if fleet_output is not None:
+        _check_output(fleet_output, "Fleet profile", "--fleet-base", args.overwrite)
+
+    # Build everything before writing anything, so a failure leaves no half-updated pair.
+    writes: list[tuple[str, Path, Callable[[], None]]] = []
+    if rules_output is not None:
+        writes.append(("Rule profile", rules_output, _build_rules(args, config, rules_output)))
+    if fleet_output is not None:
+        if writes:
+            print()
+        writes.append(("Fleet profile", fleet_output, _build_fleet(args, config, fleet_output)))
+    for label, path, write in writes:
+        try:
+            write()
+        except OSError as exc:
+            raise ToolError(f"could not write the {label.lower()} {path}: {exc}") from exc
+        print(f"{label} written to {path}")
     return 0
 
 
