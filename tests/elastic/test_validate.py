@@ -279,6 +279,7 @@ class PullTests(CommandTestCase):
         with (
             patch.object(sync, "kibana_client", return_value=object()),
             patch.object(sync, "export_custom_rules", return_value=[exported]),
+            patch.object(sync, "fetch_rules", return_value={}),
         ):
             code, text = self.run_main(sync, "pull", "--rules-dir", str(self.rules_dir), "--yes", "--no-exceptions")
 
@@ -294,6 +295,7 @@ class PullTests(CommandTestCase):
         with (
             patch.object(sync, "kibana_client", return_value=object()),
             patch.object(sync, "export_custom_rules", return_value=[exported]),
+            patch.object(sync, "fetch_rules", return_value={}),
         ):
             code, text = self.run_main(sync, "pull", "--rules-dir", str(self.rules_dir), "--yes", "--no-exceptions")
         self.assertEqual(code, 0)

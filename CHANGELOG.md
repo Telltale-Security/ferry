@@ -20,6 +20,11 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
   so push creates the lists and items a new installation lacks, and pushing
   again, or to an installation that already has them, changes nothing.
   Several environments can share one `exceptions_directory`.
+- `sync.py pull` keeps the settings analysts change on prebuilt rules in
+  Kibana, such as a rule name override, as per-rule overrides in the profile,
+  so push no longer reverts them. It uses the fields Kibana marks as
+  customized (Kibana 9.1 and later), and leaves rules alone that are still at
+  the revision push recorded. `build_profile.py` keeps them too.
 - `recreate_exceptions: true` in the config, or `--recreate-exceptions`, lets
   push recreate exception lists and items deleted in Kibana since the last
   sync. The review and the changelog mark them as recreated.

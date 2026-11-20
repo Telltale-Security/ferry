@@ -34,7 +34,9 @@ Paths given on the command line are relative to the current directory.
 Exports Kibana's custom rules and compares them with the local rules. It
 reports new, changed (with the fields that differ) and unchanged rules, plus
 how many local rules aren't custom rules in Kibana. Changed local rules are
-never overwritten. Selected new rules are written as TOML:
+never overwritten. Selected new rules are written as TOML. Settings analysts
+changed on prebuilt rules in Kibana are kept in the profile; see
+[Settings changed in Kibana](profiles.md#settings-changed-in-kibana).
 
 ```bash
 python sync.py pull          # asks which new rules to add

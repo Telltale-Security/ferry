@@ -847,9 +847,11 @@ class PullCommandTests(SyncTestCase):
         for text in ("sync_exceptions: false\n", "pull_exceptions: false\n"):
             config.write_text(text, encoding="utf-8")
             _, output, fetch_rules = self.run_pull("--config", str(config))
-            fetch_rules.assert_not_called()
-        _, _, fetch_rules = self.run_pull("--no-exceptions")
-        fetch_rules.assert_not_called()
+            self.assertNotIn("Pulling exception lists", output)
+            self.assertFalse(self.directory.exists())
+        _, output, fetch_rules = self.run_pull("--no-exceptions")
+        self.assertNotIn("Pulling exception lists", output)
+        fetch_rules.assert_called_once()  # for the rule settings, not the exceptions
 
 
 if __name__ == "__main__":

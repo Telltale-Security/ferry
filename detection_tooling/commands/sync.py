@@ -29,6 +29,7 @@ from detection_tooling.config import Config, load_config
 from detection_tooling.diff import describe_change
 from detection_tooling import exceptions as exception_sync
 from detection_tooling import fleet as fleet_sync
+from detection_tooling import rule_settings
 from detection_tooling.fleet_client import fleet_client
 from detection_tooling import upstream
 from detection_tooling.elastic import (
@@ -39,7 +40,7 @@ from detection_tooling.elastic import (
     kibana_target,
     set_enabled,
 )
-from detection_tooling.profiles import apply_profile, is_enabled, profile_tracked_states
+from detection_tooling.profiles import apply_profile, is_enabled, load_profile, profile_tracked_states
 from detection_tooling.review import (
     CYAN, DEFAULT_CHANGELOG_DIR, DIM, GREEN, RED, YELLOW,
     Tee, is_interactive, open_changelog, paint, show_changelog, supports_color,
@@ -582,9 +583,14 @@ def confirm_push(changelog: str) -> bool:
 
 def apply_plan(
     kibana: Any, plan: PushPlan, local: list[dict[str, Any]], *, preserve_exceptions: bool = True,
+    revisions: Path | None = None,
 ) -> bool:
     """Change exception lists, import new and changed rules, attach exception
-    lists to rules, then set enabled states. Returns success."""
+    lists to rules, then set enabled states. Returns success.
+
+    With ``revisions``, records there the revision of each rule Kibana now
+    holds as the local rule, so pull knows which rules were edited in Kibana since.
+    """
     if plan.fleet is not None:
         print("Applying Fleet policy changes ...")
         if not fleet_sync.apply_plan(plan.fleet_client, plan.fleet):
@@ -620,6 +626,8 @@ def apply_plan(
     # Read Kibana again: imports may not keep the enabled state, and new rules
     # only get their Kibana ids now.
     current = fetch_rules(kibana)
+    if revisions is not None:
+        rule_settings.record_revisions(revisions, local, current)
     if plan.exceptions.attach:
         succeeded = exception_sync.attach_exception_lists(kibana, plan.exceptions, current) and succeeded
     candidates = plan.create + plan.update + plan.enable + plan.disable
@@ -737,7 +745,8 @@ def push(config: Config, args: argparse.Namespace) -> int:
         with redirect_stdout(Tee(sys.stdout, log)), redirect_stderr(Tee(sys.stderr, log)):
             print(f"Applying changes to {target} ...", flush=True)
             try:
-                succeeded = apply_plan(kibana, plan, local, preserve_exceptions=config.preserve_exceptions)
+                succeeded = apply_plan(kibana, plan, local, preserve_exceptions=config.preserve_exceptions,
+                                       revisions=exception_sync.state_path(config, "rules"))
             except (Exception, KeyboardInterrupt) as exc:
                 print(f"\nPush stopped ({type(exc).__name__}): {exc}. Some changes may have been applied.",
                       file=sys.stderr)
@@ -930,8 +939,10 @@ def pull(config: Config, args: argparse.Namespace) -> int:
 
     selected = _select_new_rules(new_rules, args.yes)
     status = _save_new_rules(selected, warnings, args.directory, config) if selected else 0
+    every_rule = fetch_rules(kibana)  # custom and prebuilt
+    _pull_rule_settings(config, local_rules, every_rule)
     if config.pull_exceptions and args.exceptions:
-        status = max(status, _pull_exceptions(kibana, config, args))
+        status = max(status, _pull_exceptions(kibana, config, args, every_rule))
     if config.sync_fleet:
         print("\n" + FLEET_PROFILE_HINT)
     return status
@@ -968,11 +979,50 @@ def _save_new_rules(selected: list[Any], warnings: dict[str, str], directory: st
     return 0 if saved == len(selected) else 1
 
 
-def _pull_exceptions(kibana: Any, config: Config, args: argparse.Namespace) -> int:
+def _pull_rule_settings(config: Config, local_rules: list[LocalRule], remote: dict[str, dict[str, Any]]) -> None:
+    """Keep the settings analysts changed on prebuilt rules in Kibana in the profile."""
+    profile = load_profile(config.profile) if config.profile is not None and config.profile.is_file() else None
+    local = payloads(local_rules)
+    if profile is not None:
+        apply_profile(local, profile.data)
+    revisions = rule_settings.load_revisions(exception_sync.state_path(config, "rules"))
+    found = rule_settings.customized_settings(local, remote, revisions=revisions)
+    if found.is_empty:
+        return
+    print("\nRule settings changed in Kibana (rule file and profile value -> Kibana's):")
+    for setting in found.settings + found.cleared:
+        lines = describe_change(setting.field, setting.local, setting.kibana)
+        print(f"  [{setting.rule_id}] {setting.rule_name}: {setting.field}  {lines[0]}")
+        for line in lines[1:]:
+            print(f"      {line}")
+    for setting in found.cleared:
+        print(f"  Not kept: {setting.rule_name}: {setting.field} was removed in Kibana, which a profile "
+              "can't express; push sets it again")
+    if found.unnamed:
+        print(f"  Not kept: this Kibana doesn't say which fields of {len(found.unnamed)} customized rule(s) "
+              f"changed ({', '.join(found.unnamed[:3])}{' ...' if len(found.unnamed) > 3 else ''})")
+    if not found.settings:
+        return
+    if profile is None:
+        print("  Not kept: no rule profile is configured; set profile in the config, or add these "
+              "overrides to one:")
+        print("    " + rule_settings.overrides_yaml(found.settings).replace("\n", "\n    ").rstrip())
+        return
+    names = {rule.id: rule.name for rule in local_rules}
+    problem = rule_settings.save_settings(profile, found.settings, names)
+    if problem is None:
+        print(f"  Kept {len(found.settings)} setting(s) as per-rule overrides in {profile.path}")
+    else:
+        print(f"  Not kept: {problem}")
+        print("    " + rule_settings.overrides_yaml(found.settings).replace("\n", "\n    ").rstrip())
+
+
+def _pull_exceptions(kibana: Any, config: Config, args: argparse.Namespace,
+                     every_rule: dict[str, dict[str, Any]]) -> int:
     """Bring the local exception files up to date with Kibana (any rule, custom or prebuilt)."""
     directory = _exceptions_directory(config, args)
     print(f"\nPulling exception lists attached to rules in {kibana_target(config)} ...")
-    result = exception_sync.pull_exception_lists(kibana, fetch_rules(kibana), directory,
+    result = exception_sync.pull_exception_lists(kibana, every_rule, directory,
                                                  exception_sync.state_for(config, directory))
     print("\n".join(exception_sync.describe(result, directory, recreate=config.recreate_exceptions)))
     return 0

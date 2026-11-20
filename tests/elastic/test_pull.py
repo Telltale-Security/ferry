@@ -57,6 +57,7 @@ class PullStackMetadataTests(unittest.TestCase):
         with (
             patch.object(sync, "kibana_client", return_value=object()),
             patch.object(sync, "export_custom_rules", return_value=copy.deepcopy(self.exported)),
+            patch.object(sync, "fetch_rules", return_value={}),
             contextlib.redirect_stdout(output),
         ):
             code = sync.main(["pull", "--rules-dir", str(self.rules_dir), "--yes", "--no-exceptions"])

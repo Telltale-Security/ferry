@@ -488,7 +488,7 @@ class PushCommandTests(unittest.TestCase):
             source = local_rule(f"linux-new-{index:02}")
             self.rules.append(loaded(source))
         # The log must already contain the complete plan when application starts.
-        def apply(_kibana, _plan, _local, *, preserve_exceptions):
+        def apply(_kibana, _plan, _local, *, preserve_exceptions, revisions=None):
             self.assertTrue(preserve_exceptions)
             saved = next(self.changelog_dir.glob("push-*.log")).read_text(encoding="utf-8")
             self.assertIn("[linux-new-24]", saved)

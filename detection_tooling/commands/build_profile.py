@@ -23,8 +23,9 @@ from detection_tooling.config import Config
 from detection_tooling.elastic import kibana_target
 from detection_tooling.fleet_client import fleet_client
 from detection_tooling.grouping import describe_where
-from detection_tooling.profiles import load_profile, profile_enabled_states, write_profile
-from detection_tooling.rules import load_rules
+from detection_tooling.profiles import apply_profile, load_profile, profile_enabled_states, write_profile
+from detection_tooling import rule_settings
+from detection_tooling.rules import load_rules, payloads
 
 HEADER = (
     "# Generated from Kibana detection rule enablement.\n"
@@ -132,6 +133,16 @@ def _build_rules(args: argparse.Namespace, config: Config, output: Path) -> Call
                                        local_ids=local_ids, disable_missing=not args.keep_missing,
                                        group=not args.no_group)
     data, missing_ids = result.data, result.missing_ids
+    if local_rules:
+        # Settings analysts changed on prebuilt rules in Kibana become per-rule overrides.
+        effective = payloads(local_rules)
+        apply_profile(effective, data)
+        settings = rule_settings.customized_settings(effective, snapshot).settings
+        if settings:
+            data = rule_settings.with_settings(data, settings)
+            print(f"Rule settings changed in Kibana: {len(settings)}, kept as per-rule overrides")
+            for setting in settings:
+                print(f"  {setting.rule_name}: {setting.field}")
     if not args.no_group:
         print(
             f"Enablement policy: {len(result.matches)} category match(es), "

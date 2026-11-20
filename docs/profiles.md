@@ -79,6 +79,19 @@ Kibana detection rules API, for example:
 | `tags` | A list that replaces the rule's tags |
 | `tags_append` | A list added to the rule's tags |
 
+A per-rule override can also keep a setting of a prebuilt rule, for example
+the rule name override of External Alerts:
+
+```yaml
+rules:
+  eb079c62-4481-4d6e-9643-3ca499df7aaa:  # External Alerts
+    rule_name_override: rule.name
+```
+
+`sync.py pull` and `build_profile.py` write these overrides themselves for
+settings analysts changed in Kibana; see
+[Settings changed in Kibana](#settings-changed-in-kibana).
+
 Profiles are validated strictly. Unknown keys or conditions, empty `where`
 clauses and wrongly typed values are errors rather than being skipped, so a
 typo can't silently change what gets pushed. Other applications can read and write the same files.
@@ -99,6 +112,41 @@ disables it.
 
 Your profiles live in `profiles/`. Everything there except `example.yml` is
 gitignored.
+
+### Settings changed in Kibana
+
+When an analyst changes a prebuilt rule in Kibana, such as its rule name
+override, severity or schedule, Kibana marks the rule as customized and names
+the fields that changed. `sync.py pull` turns each such field whose Kibana
+value differs from what the rule file and profile give into a per-rule
+override in the profile, so the next push keeps it instead of reverting it,
+and every installation the profile is pushed to gets it:
+
+```text
+Rule settings changed in Kibana (rule file and profile value -> Kibana's):
+  [eb079c62-4481-4d6e-9643-3ca499df7aaa] External Alerts: rule_name_override  message -> rule.name
+  Kept 1 setting(s) as per-rule overrides in profiles/acme.yml
+```
+
+`build_profile.py` adds the same overrides to the profiles it builds. Some
+things are left out:
+
+- **Exception lists and enabled states** are synced in their own ways.
+- **Custom rules** aren't covered: pull reports their changes, and their rule
+  files stay as they are.
+- **Fields removed in Kibana** can't be expressed by a profile; pull reports
+  them, and push sets them again.
+- **Kibana before 9.1** doesn't say which fields changed; pull reports the
+  customized rules instead.
+
+Pull rewrites the profile from its data and keeps its leading comments and
+the rule-name comments it writes itself. When rewriting would drop other
+comments, pull leaves the file alone and prints the overrides to add.
+
+After a push, Kibana's revision of each rule that matches the local rule is
+recorded in `state/rules/<Kibana host>/<space>.yml`. Pull leaves rules that
+are still at that revision alone, so a profile change you haven't pushed yet
+isn't replaced by Kibana's older value.
 
 ## Building a profile from Kibana
 
