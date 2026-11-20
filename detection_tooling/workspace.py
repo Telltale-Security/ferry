@@ -65,3 +65,7 @@ class Workspace:
     @property
     def exceptions(self) -> Path:
         return self.root / "exceptions"
+
+    @property
+    def sync_state(self) -> Path:
+        return self.root / "state"

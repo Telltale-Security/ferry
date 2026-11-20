@@ -1,29 +1,34 @@
 """Sync the exception lists attached to Kibana rules with local YAML files.
 
 One file per exception list holds the list, the rules it is attached to, and
-its items, in Kibana's API format. Only Kibana's internal fields (object ids
-and version tokens) are left out, so the files keep everything needed to
-recreate the exceptions, including os_types and who made each item and when.
-(Elastic's detection-rules TOML exception format drops those fields.)
+its items, in Kibana's API format: everything needed to create them in any
+installation, including os_types and comments. (Elastic's detection-rules TOML
+exception format drops os_types.) The files hold no installation-specific
+data: Kibana's object ids, version tokens and bookkeeping are left out.
 
-Sync model: every list and item in a file keeps the ``updated_at`` that Kibana
-reported when it was last synced. Comparing that with Kibana's current value
-tells which side changed since then:
+Sync model: each installation's sync state (see ``SyncState``) keeps the
+``updated_at`` Kibana reported for every list and item at the last sync with
+it. Comparing that with Kibana's current value tells which side changed since
+then:
 
 * Pull takes Kibana's version of everything that changed in Kibana, adds new
   lists and items, drops items deleted in Kibana, and keeps local changes that
   were not pushed yet.
-* Push creates lists and items that exist only locally and updates the ones
-  changed locally. It skips, and reports, anything changed or deleted in Kibana
-  since the last sync, so it never overwrites work done in Kibana, and it never
-  deletes anything. It attaches each list to the rules named in its file.
-  Afterwards it records Kibana's new timestamps in the files.
+* Push creates lists and items the installation doesn't have and updates the
+  ones changed locally. It skips, and reports, anything changed in Kibana
+  since the last sync, so it never overwrites work done in Kibana, and it
+  never deletes anything. Lists and items deleted in Kibana since the last
+  sync are skipped too, unless push recreates them (``recreate_missing``). It
+  attaches each list to the rules named in its file. Afterwards it records
+  Kibana's new state.
 
 So a pull or push straight after either one finds nothing to do. When both
-sides changed the same item, Kibana's version wins.
+sides changed the same item, Kibana's version wins. An installation with no
+sync state is new: push creates what it lacks and leaves what already matches.
 
-Exceptions belong to one Kibana space, so by default each Kibana host and
-space gets its own directory.
+Files written before sync states existed carry Kibana's created_at and
+updated_at themselves. Those count as an installation's sync state where they
+are its own (see ``_Baselines``) until the next pull or push rewrites the file.
 """
 
 from __future__ import annotations
@@ -46,21 +51,25 @@ from .config import Config
 
 # Kibana internals that differ between instances or change on every save.
 INTERNAL_FIELDS = frozenset({"id", "_version", "tie_breaker_id", "version", "immutable"})
-LIST_ORDER = (
-    "list_id", "name", "type", "namespace_type", "description", "os_types", "tags", "meta",
-    "created_at", "created_by", "updated_at", "updated_by",
-)
+# One installation's bookkeeping; its sync state keeps what sync needs of it.
+BOOKKEEPING = frozenset({"created_at", "created_by", "updated_at", "updated_by"})
+LIST_ORDER = ("list_id", "name", "type", "namespace_type", "description", "os_types", "tags", "meta")
 ITEM_ORDER = (
     "item_id", "name", "description", "type", "entries", "os_types", "tags", "expire_time",
-    "comments", "meta", "list_id", "namespace_type", "created_at", "created_by", "updated_at", "updated_by",
+    "comments", "meta", "list_id", "namespace_type",
 )
 # The fields that make up a list's or item's content; the rest is bookkeeping.
 LIST_CONTENT = ("name", "description", "type", "os_types", "tags", "meta")
 ITEM_CONTENT = ("name", "description", "type", "entries", "os_types", "tags", "expire_time", "meta")
 HEADER = (
     "# Exception list synced with Kibana by `sync.py pull` and `sync.py push`.\n"
-    "# Keep the created_at and updated_at values when editing: they record the\n"
-    "# last sync, so changes made in Kibana since then are never overwritten.\n"
+    "# It holds no installation-specific data, so it can be pushed to several\n"
+    "# installations; each one's sync state is kept in the workspace's state/.\n"
+)
+STATE_HEADER = (
+    "# Exception sync state of one Kibana space, written by `sync.py pull` and\n"
+    "# `sync.py push`: what Kibana had at the last sync. Without it, the next sync\n"
+    "# treats the space as new and recreates lists and items deleted in it.\n"
 )
 
 ListKey = tuple[str, str]  # (list_id, namespace_type)
@@ -79,6 +88,25 @@ def default_directory(config: Config) -> Path:
     else:
         host = "kibana"
     return config.workspace.exceptions / _safe_name(host) / _safe_name(config.kibana_space or "default")
+
+
+def state_path(config: Config, kind: str = "exceptions") -> Path:
+    """state/<kind>/<Kibana host[_port]>/<space>.yml inside the workspace.
+
+    ``kind`` is exceptions for these files' sync state, or rules for the rule
+    revisions push records (see rule_settings).
+    """
+    if config.kibana_url:
+        parts = urlsplit(config.kibana_url)
+        host = parts.hostname or config.kibana_url
+        if parts.port:
+            host = f"{host}_{parts.port}"  # tunnels put several installations on one host
+    elif config.cloud_id:
+        host = config.cloud_id.split(":", 1)[0]
+    else:
+        host = "kibana"
+    space = _safe_name(config.kibana_space or "default")
+    return config.workspace.sync_state / kind / _safe_name(host) / f"{space}.yml"
 
 
 def attached_lists(rules: dict[str, dict[str, Any]]) -> dict[ListKey, list[dict[str, str]]]:
@@ -146,13 +174,155 @@ def _item_push_fields(local: dict[str, Any], kibana: dict[str, Any]) -> list[str
     return fields
 
 
-def _strip(data: dict[str, Any]) -> dict[str, Any]:
-    return {key: value for key, value in data.items() if key not in INTERNAL_FIELDS}
+def _portable(data: dict[str, Any]) -> dict[str, Any]:
+    """A list or item as files hold it: without Kibana's internals or one installation's bookkeeping."""
+    result = {key: value for key, value in data.items() if key not in INTERNAL_FIELDS and key not in BOOKKEEPING}
+    if isinstance(result.get("comments"), list):
+        result["comments"] = [{"comment": text} for text in _comments(result)]
+    return result
 
 
-def _synced_unchanged(local: dict[str, Any], kibana: dict[str, Any]) -> bool:
-    """Kibana's copy is the one this local copy was last synced with."""
-    return bool(local.get("updated_at")) and local.get("updated_at") == kibana.get("updated_at")
+# ---------------------------------------------------------------------------
+# Sync state
+# ---------------------------------------------------------------------------
+@dataclass
+class SyncState:
+    """What one Kibana space had at the last sync: Kibana's updated_at of each list and item.
+
+    Kept in the workspace rather than in the exception files, so the files can
+    be pushed to several installations. ``path`` None keeps it in memory only.
+    ``legacy_home`` says that the exception directory is this space's default
+    one, so timestamps in files written before sync states existed are its own.
+    """
+
+    path: Path | None = None
+    lists: dict[ListKey, dict[str, Any]] = field(default_factory=dict)
+    target: dict[str, str] = field(default_factory=dict)
+    legacy_home: bool = False
+
+    @classmethod
+    def load(cls, path: Path | None, *, target: dict[str, str] | None = None,
+             legacy_home: bool = False) -> SyncState:
+        state = cls(path, target=dict(target or {}), legacy_home=legacy_home)
+        if path is None or not path.is_file():
+            return state
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        except (OSError, yaml.YAMLError) as exc:
+            raise ToolError(f"could not read the exception sync state {path}: {exc}") from None
+        entries = data.get("lists") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            raise ToolError(f"invalid exception sync state {path}: lists must be a list")
+        for entry in entries:
+            items = entry.get("items") if isinstance(entry, dict) else None
+            if (not isinstance(entry, dict) or not isinstance(entry.get("list_id"), str)
+                    or entry.get("namespace_type") not in ("single", "agnostic")
+                    or not isinstance(items, dict)
+                    or not all(isinstance(key, str) and isinstance(value, str) for key, value in items.items())
+                    or not isinstance(entry.get("updated_at"), (str, type(None)))):
+                raise ToolError(f"invalid exception sync state {path}: a list entry is malformed; "
+                                "delete the file to treat the space as new")
+            state.lists[(entry["list_id"], entry["namespace_type"])] = {
+                "updated_at": entry.get("updated_at"), "items": dict(items),
+            }
+        return state
+
+    def render(self) -> str:
+        entries = [
+            {"list_id": key[0], "namespace_type": key[1], "updated_at": value.get("updated_at"),
+             "items": dict(sorted(value["items"].items()))}
+            for key, value in sorted(self.lists.items())
+        ]
+        return STATE_HEADER + yaml.safe_dump({**self.target, "lists": entries}, sort_keys=False, width=100)
+
+    def save(self) -> bool:
+        """Write the state unless the file already holds it; True if written."""
+        if self.path is None:
+            return False
+        text = self.render()
+        if self.path.is_file() and self.path.read_text(encoding="utf-8") == text:
+            return False
+        _write(self.path, text)
+        return True
+
+    def record(self, key: ListKey, document: dict[str, Any], current: dict[str, Any],
+               previous: _Baselines | None = None) -> None:
+        """Kibana's state of a list now, wherever it holds what the document holds.
+
+        Lists and items whose content differs keep their previous record, so
+        a change made in Kibana stays one until the next pull.
+        """
+        theirs = {item.get("item_id"): item for item in current["items"]}
+        if list_content(document["list"]) == list_content(current["list"]):
+            list_at = current["list"].get("updated_at")
+        else:
+            list_at = previous.list_baseline(document["list"]) if previous else None
+        items: dict[str, str] = {}
+        for item in document["items"]:
+            kibana_item = theirs.get(item["item_id"])
+            if kibana_item is not None and item_content(item) == item_content(kibana_item) \
+                    and isinstance(kibana_item.get("updated_at"), str):
+                items[item["item_id"]] = kibana_item["updated_at"]
+            elif previous is not None and (old := previous.item_baseline(item)) is not None:
+                items[item["item_id"]] = old
+        self.lists[key] = {"updated_at": list_at if isinstance(list_at, str) else None, "items": items}
+
+
+def state_for(config: Config, directory: Path) -> SyncState:
+    """The sync state of the configured Kibana space, for exception files in ``directory``."""
+    kibana = config.kibana_url or (f"Elastic Cloud {config.cloud_id.split(':', 1)[0]}" if config.cloud_id else "")
+    target = {"kibana": kibana, "space": config.kibana_space or "default"}
+    return SyncState.load(state_path(config), target=target,
+                          legacy_home=directory.resolve() == default_directory(config).resolve())
+
+
+class _Baselines:
+    """The last sync of one list and its items with one installation.
+
+    It comes from the installation's sync state. Before a list has one, the
+    created_at and updated_at that files written by earlier versions carry
+    count where they are the installation's own: when the exception directory
+    is the space's default one, or when one of the list's timestamps matches
+    what Kibana has. Otherwise the list was never synced with it.
+    """
+
+    def __init__(self, state: SyncState, key: ListKey, document: dict[str, Any] | None,
+                 current: dict[str, Any] | None) -> None:
+        self.recorded = state.lists.get(key)
+        self.legacy = False
+        if self.recorded is None and document is not None:
+            if state.legacy_home:
+                self.legacy = True
+            elif current is not None:
+                theirs = {item.get("item_id"): item for item in current["items"]}
+                pairs = [(document["list"], current["list"])] + [
+                    (item, theirs[item["item_id"]]) for item in document["items"] if item["item_id"] in theirs
+                ]
+                self.legacy = any(ours.get("updated_at") and ours.get("updated_at") == kibana.get("updated_at")
+                                  for ours, kibana in pairs)
+
+    def list_baseline(self, container: dict[str, Any]) -> str | None:
+        if self.recorded is not None:
+            return self.recorded.get("updated_at")
+        return container.get("updated_at") if self.legacy else None
+
+    def item_baseline(self, item: dict[str, Any]) -> str | None:
+        if self.recorded is not None:
+            return self.recorded["items"].get(item["item_id"])
+        return item.get("updated_at") if self.legacy else None
+
+    def list_synced(self, container: dict[str, Any]) -> bool:
+        return self.recorded is not None or (self.legacy and bool(container.get("created_at")))
+
+    def item_synced(self, item: dict[str, Any]) -> bool:
+        if self.recorded is not None:
+            return item["item_id"] in self.recorded["items"]
+        return self.legacy and bool(item.get("created_at"))
+
+
+def _unchanged_since(baseline: str | None, kibana: dict[str, Any]) -> bool:
+    """Kibana's copy is the one last synced."""
+    return baseline is not None and baseline == kibana.get("updated_at")
 
 
 # ---------------------------------------------------------------------------
@@ -257,22 +427,21 @@ def attachment_map(local: dict[ListKey, LocalList]) -> dict[str, set[ListKey]]:
 
 def _ordered(data: dict[str, Any], order: tuple[str, ...]) -> dict[str, Any]:
     keys = [key for key in order if key in data]
-    keys += sorted(key for key in data if key not in order and key not in INTERNAL_FIELDS)
+    keys += sorted(key for key in data if key not in order and key not in INTERNAL_FIELDS and key not in BOOKKEEPING)
     return {key: data[key] for key in keys}
 
 
 def render(document: dict[str, Any]) -> str:
-    """The file content for one list; identical input gives identical text."""
-    items = sorted(
-        document.get("items") or [],
-        # Items never synced have no created_at yet; they come last.
-        key=lambda item: (item.get("created_at") or "~", item.get("item_id") or ""),
-    )
+    """The file content for one list; identical input gives identical text.
+
+    Items keep the document's order: the file's, with items new from Kibana
+    after them in the order Kibana created them.
+    """
     rules = sorted(document.get("rules") or [], key=lambda rule: (str(rule.get("name") or "").lower(), rule["rule_id"]))
     content = {
-        "list": _ordered(document["list"], LIST_ORDER),
+        "list": _ordered(_portable(document["list"]), LIST_ORDER),
         "rules": rules,
-        "items": [_ordered(item, ITEM_ORDER) for item in items],
+        "items": [_ordered(_portable(item), ITEM_ORDER) for item in document.get("items") or []],
     }
     return HEADER + yaml.safe_dump(content, sort_keys=False, allow_unicode=True, width=100)
 
@@ -332,6 +501,7 @@ class PullResult:
     missing: list[tuple[str, list[dict[str, str]], Path | None]] = field(default_factory=list)
     kept_local: list[str] = field(default_factory=list)  # local changes not pushed yet
     dropped: int = 0  # items deleted in Kibana, removed from files
+    not_synced: list[tuple[str, Path]] = field(default_factory=list)  # files this Kibana never had
 
 
 def merge_from_kibana(
@@ -339,34 +509,40 @@ def merge_from_kibana(
     current: dict[str, Any],
     users: list[dict[str, str]],
     kibana_rule_ids: set[str],
+    baselines: _Baselines | None = None,
 ) -> tuple[dict[str, Any], list[str], int]:
     """Kibana's version of a list, keeping local changes that were not pushed yet.
 
-    Returns the merged document, the names of the kept local changes, and the
-    number of items dropped because they were deleted in Kibana.
+    ``baselines`` is the list's last sync with this Kibana; without one, it
+    was never synced. Returns the merged document, the names of the kept local
+    changes, and the number of items dropped because they were deleted in Kibana.
     """
+    if baselines is None:
+        baselines = _Baselines(SyncState(), ("", "single"), None, None)
     kept: list[str] = []
-    container = _strip(current["list"])
-    if local and _synced_unchanged(local["list"], current["list"]) \
+    container = _portable(current["list"])
+    if local and _unchanged_since(baselines.list_baseline(local["list"]), current["list"]) \
             and list_content(local["list"]) != list_content(current["list"]):
-        container = local["list"]
+        container = _portable(local["list"])
         kept.append(f"{local['list']['name']} (list settings)")
-    mine = {item["item_id"]: item for item in (local or {}).get("items") or []}
+    theirs_by_id = {item.get("item_id"): item for item in current["items"]}
     items: list[dict[str, Any]] = []
-    for theirs in current["items"]:
-        ours = mine.pop(theirs.get("item_id"), None)
-        if ours is not None and _synced_unchanged(ours, theirs) and item_content(ours) != item_content(theirs):
+    dropped = 0
+    # The file's order first; items new in Kibana follow in the order Kibana made them.
+    for ours in (local or {}).get("items") or []:
+        theirs = theirs_by_id.pop(ours["item_id"], None)
+        if theirs is None:
+            if baselines.item_synced(ours):
+                dropped += 1  # synced before, deleted in Kibana since
+            else:
+                items.append(ours)  # added locally, not pushed yet
+                kept.append(f"{container['name']} / {ours['name']} (new)")
+        elif _unchanged_since(baselines.item_baseline(ours), theirs) and item_content(ours) != item_content(theirs):
             items.append(ours)
             kept.append(f"{container['name']} / {ours['name']}")
         else:
-            items.append(_strip(theirs))
-    dropped = 0
-    for ours in mine.values():
-        if ours.get("created_at"):
-            dropped += 1  # synced before, deleted in Kibana since
-        else:
-            items.append(ours)  # added locally, not pushed yet
-            kept.append(f"{container['name']} / {ours['name']} (new)")
+            items.append(_portable(theirs))
+    items += [_portable(theirs) for theirs in theirs_by_id.values()]
     # Rules come from Kibana's attachments, plus rules that do not exist in
     # Kibana yet, so their attachment is made once they are pushed.
     attached = {user["rule_id"] for user in users}
@@ -377,14 +553,17 @@ def merge_from_kibana(
     return {"list": container, "rules": rules, "items": items}, kept, dropped
 
 
-def pull_exception_lists(kibana: Any, rules: dict[str, dict[str, Any]], directory: Path) -> PullResult:
+def pull_exception_lists(kibana: Any, rules: dict[str, dict[str, Any]], directory: Path,
+                         state: SyncState | None = None) -> PullResult:
     """Bring the local files up to date with Kibana's exception lists.
 
     Covers every list attached to a Kibana rule plus every list with a local
-    file. Local files are never deleted.
+    file. Local files are never deleted. ``state`` is this Kibana's sync
+    state; it records what Kibana has now. Without one, nothing was synced.
     """
     from .elastic import fetch_exception_list
 
+    state = state if state is not None else SyncState()
     attached = attached_lists(rules)
     local = load_local_lists(directory)
     used_paths = {entry.path for entry in local.values()}
@@ -394,16 +573,22 @@ def pull_exception_lists(kibana: Any, rules: dict[str, dict[str, Any]], director
         existing = local.get(key)
         current = fetch_exception_list(kibana, *key)
         if current is None:
-            result.missing.append((key[0], users, existing.path if existing else None))
+            if existing is not None and not _Baselines(state, key, existing.document, None).list_synced(
+                    existing.document["list"]):
+                result.not_synced.append((key[0], existing.path))
+            else:
+                result.missing.append((key[0], users, existing.path if existing else None))
             continue
         name = str(current["list"].get("name") or key[0])
         if existing is None and not current["items"]:
             # e.g. Elastic Defend's endpoint_list, attached to its rules by default.
             result.empty.append(name)
             continue
+        baselines = _Baselines(state, key, existing.document if existing else None, current)
         document, kept, dropped = merge_from_kibana(
-            existing.document if existing else None, current, users, set(rules),
+            existing.document if existing else None, current, users, set(rules), baselines,
         )
+        state.record(key, document, current, baselines)
         result.kept_local += kept
         result.dropped += dropped
         if existing is not None:
@@ -419,14 +604,16 @@ def pull_exception_lists(kibana: Any, rules: dict[str, dict[str, Any]], director
             (result.created if is_new else result.updated).append(saved)
         else:
             result.unchanged += 1
+    state.save()
     return result
 
 
-def describe(result: PullResult, directory: Path) -> list[str]:
+def describe(result: PullResult, directory: Path, *, recreate: bool = False) -> list[str]:
     def entry(saved: SavedList) -> str:
         return f"{saved.path.name}  {saved.name} ({_plural(saved.items, 'item')}; {_used_by(saved.rules)})"
 
-    if not (result.created or result.updated or result.unchanged or result.empty or result.missing):
+    if not (result.created or result.updated or result.unchanged or result.empty or result.missing
+            or result.not_synced):
         return ["No rules in Kibana have exception lists attached."]
     lines = [f"Exception lists in {directory}:"]
     lines += [f"  + {entry(saved)}" for saved in result.created]
@@ -442,9 +629,14 @@ def describe(result: PullResult, directory: Path) -> list[str]:
         )
     if result.empty:
         lines.append(f"  Not saved: {len(result.empty)} attached list(s) without items ({', '.join(result.empty)})")
+    if result.not_synced:
+        names = ", ".join(path.name for _, path in result.not_synced)
+        lines.append(f"  Not in this Kibana yet: {len(result.not_synced)} file(s), which push creates ({names})")
     for list_id, rules, path in result.missing:
         if path is not None:
-            lines.append(f"  WARNING: {path.name}: list {list_id} no longer exists in Kibana; file kept")
+            kept = ("file kept, so push recreates the list; delete the file to keep it out of Kibana" if recreate
+                    else "file kept")
+            lines.append(f"  WARNING: {path.name}: list {list_id} was deleted in Kibana; {kept}")
         else:
             lines.append(f"  WARNING: list {list_id} is attached to {_used_by(rules)}, but does not exist in Kibana")
     return lines
@@ -462,6 +654,7 @@ class ExceptionChange:
     name: str
     body: dict[str, Any]
     fields: tuple[str, ...] = ()
+    recreated: bool = False  # deleted in Kibana since the last sync
 
     @property
     def label(self) -> str:
@@ -487,6 +680,8 @@ class ExceptionPlan:
     unchanged: int = 0  # local items that already match Kibana
     kibana_only: int = 0  # items in Kibana but not in the files; left alone
     list_ids: dict[ListKey, str] = field(default_factory=dict)  # Kibana object ids, for references
+    state: SyncState = field(default_factory=SyncState)
+    baselines: dict[ListKey, _Baselines] = field(default_factory=dict, repr=False)
 
     @property
     def is_empty(self) -> bool:
@@ -538,10 +733,13 @@ def _item_update_body(item: dict[str, Any], theirs: dict[str, Any], key: ListKey
     return body
 
 
-def _skip_reason(local: dict[str, Any], what: str) -> str:
-    if local.get("updated_at"):
+def _skip_reason(synced: bool, what: str) -> str:
+    if synced:
         return f"{what}: changed in Kibana since it was last synced; pull to get Kibana's version"
-    return f"{what}: exists in Kibana with different content and was never synced; pull first"
+    return f"{what}: exists in Kibana with different content and was never synced with it; pull first"
+
+
+NOT_RECREATED = "deleted in Kibana since it was last synced; not recreated (recreate_exceptions: true recreates it)"
 
 
 def plan_exception_push(
@@ -550,64 +748,78 @@ def plan_exception_push(
     directory: Path,
     remote_rules: dict[str, dict[str, Any]],
     created_rules: dict[str, dict[str, Any]],
+    *,
+    state: SyncState | None = None,
+    recreate_missing: bool = False,
 ) -> ExceptionPlan:
     """Work out what push changes in Kibana's exception lists.
 
     ``created_rules`` maps the rule_ids this push creates to their payloads, so
-    lists can be attached to rules that do not exist in Kibana yet.
+    lists can be attached to rules that do not exist in Kibana yet. ``state``
+    is this Kibana's sync state; without one, nothing was synced with it, so
+    push creates what Kibana lacks. A list or item deleted in Kibana since the
+    last sync is skipped, unless ``recreate_missing`` creates it again. What
+    Kibana already has with the same content is left alone, so pushing again
+    changes nothing.
     """
     from .elastic import fetch_exception_list
 
-    plan = ExceptionPlan(directory=directory, local=local)
+    state = state if state is not None else SyncState()
+    plan = ExceptionPlan(directory=directory, local=local, state=state)
     for key, entry in local.items():
         container, items = entry.document["list"], entry.document["items"]
         name = entry.name
         current = fetch_exception_list(kibana, *key)
+        baselines = plan.baselines[key] = _Baselines(state, key, entry.document, current)
         if current is None:
-            if container.get("created_at"):
-                plan.skipped.append(
-                    f"{name}: deleted in Kibana since it was last synced; not recreated "
-                    "(remove its created_at lines to recreate it)"
-                )
+            synced = baselines.list_synced(container)
+            if synced and not recreate_missing:
+                plan.skipped.append(f"{name}: {NOT_RECREATED}")
                 continue
-            plan.changes.append(ExceptionChange("create list", key, name, None, name, _list_body(container, key)))
+            plan.changes.append(ExceptionChange("create list", key, name, None, name, _list_body(container, key),
+                                                recreated=synced))
             plan.changes += [
-                ExceptionChange("create item", key, name, item["item_id"], item["name"], _item_body(item, key))
+                ExceptionChange("create item", key, name, item["item_id"], item["name"], _item_body(item, key),
+                                recreated=synced and baselines.item_synced(item))
                 for item in items
             ]
         else:
             theirs_list = current["list"]
             plan.list_ids[key] = theirs_list.get("id") or key[0]
             fields = _list_push_fields(container, theirs_list)
-            if fields and _synced_unchanged(container, theirs_list):
+            baseline = baselines.list_baseline(container)
+            if fields and _unchanged_since(baseline, theirs_list):
                 plan.changes.append(ExceptionChange(
                     "update list", key, name, None, name,
                     _list_body(container, key, theirs_list.get("_version")), tuple(fields),
                 ))
             elif fields:
-                plan.skipped.append(_skip_reason(container, name))
+                plan.skipped.append(_skip_reason(baseline is not None, name))
             theirs_items = {item.get("item_id"): item for item in current["items"]}
             for item in items:
                 theirs = theirs_items.pop(item["item_id"], None)
                 what = f"{name} / {item['name']}"
                 if theirs is None:
-                    if item.get("created_at"):
-                        plan.skipped.append(f"{what}: deleted in Kibana since it was last synced; not recreated")
+                    synced = baselines.item_synced(item)
+                    if synced and not recreate_missing:
+                        plan.skipped.append(f"{what}: {NOT_RECREATED}")
                     else:
                         plan.changes.append(ExceptionChange(
                             "create item", key, name, item["item_id"], item["name"], _item_body(item, key),
+                            recreated=synced,
                         ))
                     continue
                 fields = _item_push_fields(item, theirs)
+                baseline = baselines.item_baseline(item)
                 if not fields:
                     plan.unchanged += 1
-                elif _synced_unchanged(item, theirs):
+                elif _unchanged_since(baseline, theirs):
                     plan.changes.append(ExceptionChange(
                         "update item", key, name, item["item_id"], item["name"],
                         _item_update_body(item, theirs, key), tuple(fields),
                     ))
                 else:
-                    plan.skipped.append(_skip_reason(item, what))
+                    plan.skipped.append(_skip_reason(baseline is not None, what))
             plan.kibana_only += len(theirs_items)
 
         for rule in entry.document["rules"]:
@@ -626,7 +838,8 @@ def describe_plan(plan: ExceptionPlan, *, verbose: bool = True) -> list[str]:
     lines = []
     for change in plan.changes:
         fields = f"  ({', '.join(change.fields)})" if change.fields else ""
-        lines.append(f"  {symbols[change.action]}    {change.label}{fields}")
+        recreated = "  (recreated: deleted in Kibana since the last sync)" if change.recreated else ""
+        lines.append(f"  {symbols[change.action]}    {change.label}{fields}{recreated}")
     lines += [f"  attach    {attachment.list_name} -> {attachment.rule_name}" for attachment in plan.attach]
     if not verbose and len(lines) > 20:
         lines = lines[:20] + [f"  ... and {len(lines) - 20} more (use --verbose to list all)"]
@@ -641,11 +854,12 @@ def describe_plan(plan: ExceptionPlan, *, verbose: bool = True) -> list[str]:
 
 
 def summary(plan: ExceptionPlan) -> str:
-    counts = Counter(change.action for change in plan.changes)
+    counts = Counter(change.action + (" again" if change.recreated else "") for change in plan.changes)
     parts = [
         f"{counts[action]} {label}" for action, label in (
-            ("create list", "new list(s)"), ("update list", "updated list(s)"),
-            ("create item", "new item(s)"), ("update item", "updated item(s)"),
+            ("create list", "new list(s)"), ("create list again", "recreated list(s)"),
+            ("update list", "updated list(s)"), ("create item", "new item(s)"),
+            ("create item again", "recreated item(s)"), ("update item", "updated item(s)"),
         ) if counts[action]
     ]
     if plan.attach:
@@ -727,10 +941,10 @@ def attach_exception_lists(kibana: Any, plan: ExceptionPlan, current_rules: dict
 
 
 def record_pushed(kibana: Any, plan: ExceptionPlan, done: list[ExceptionChange]) -> None:
-    """Store Kibana's new state of pushed lists and items in their files.
+    """Store Kibana's new state of pushed lists and items in their files and the sync state.
 
-    This records the new updated_at values, so the next pull or push sees
-    these objects as in sync.
+    The sync state records the new updated_at values, so the next pull or push
+    sees these objects as in sync.
     """
     from .elastic import fetch_exception_list
 
@@ -743,13 +957,15 @@ def record_pushed(kibana: Any, plan: ExceptionPlan, done: list[ExceptionChange])
         changes = [change for change in done if change.key == key]
         document = copy.deepcopy(entry.document)
         if any(change.item_id is None for change in changes):
-            document["list"] = _strip(current["list"])
+            document["list"] = _portable(current["list"])
         pushed = {change.item_id for change in changes if change.item_id is not None}
         theirs = {item.get("item_id"): item for item in current["items"]}
         document["items"] = [
-            _strip(theirs[item["item_id"]]) if item["item_id"] in pushed and item["item_id"] in theirs else item
+            _portable(theirs[item["item_id"]]) if item["item_id"] in pushed and item["item_id"] in theirs else item
             for item in document["items"]
         ]
-        written += _save(entry.path, document)
-    if written:
-        print(f"Recorded Kibana's new timestamps in {_plural(written, 'exception file')}")
+        _save(entry.path, document)
+        plan.state.record(key, document, current, plan.baselines.get(key))
+        written += 1
+    if written and plan.state.save():
+        print(f"Recorded Kibana's new state of {_plural(written, 'exception list')} in {plan.state.path}")

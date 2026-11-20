@@ -71,7 +71,7 @@ The config file holds:
 | `api_key_env` | Name of the environment variable that holds this environment's API key |
 | `browser.executable`, `browser.timeout` | Optional browser path and login timeout; see [Authentication](docs/authentication.md) |
 | `ignore_ssl_errors` | Skip TLS certificate verification for Kibana, Elasticsearch and the HTTPS rules repository that publishing pushes to; the `IGNORE_SSL_ERRORS` environment variable sets it too. See [Certificate errors](docs/upstream-updates.md#certificate-errors) |
-| `preserve_exceptions`, `sync_exceptions`, `exceptions_directory` | Exception handling; see [Exceptions](docs/exceptions.md#settings) |
+| `preserve_exceptions`, `sync_exceptions`, `exceptions_directory`, `recreate_exceptions` | Exception handling; see [Exceptions](docs/exceptions.md#settings) |
 | `create_missing` | Let push create every rule that is missing from Kibana, disabled unless the profile enables it; see [Which rules are pushed](docs/commands.md#which-rules-are-pushed) |
 | `sync_fleet`, `fleet_profile` | Fleet policy sync, disabled by default, with a separate profile under `fleet-profiles/`; see [Fleet policies](docs/fleet.md) |
 | `telemetry` | Defaults for `validate.py telemetry` |

@@ -139,6 +139,21 @@ def _add_exception_arguments(parser: argparse.ArgumentParser, command: str) -> N
         help="directory of the exception list files (default: the config's exceptions_directory, "
         "or exceptions/<Kibana host>/<space> next to the scripts)",
     )
+    if command == "push":
+        parser.add_argument(
+            "--recreate-exceptions", dest="recreate_exceptions", action="store_true", default=None,
+            help="recreate exception lists and items deleted in Kibana since the last sync "
+                 "(default: the config's recreate_exceptions, false)",
+        )
+        parser.add_argument(
+            "--no-recreate-exceptions", dest="recreate_exceptions", action="store_false",
+            help="skip them this run (overrides recreate_exceptions: true)",
+        )
+
+
+def _recreate_exceptions(config: Config, args: argparse.Namespace) -> bool:
+    value = getattr(args, "recreate_exceptions", None)
+    return config.recreate_exceptions if value is None else value
 
 
 def _exceptions_directory(config: Config, args: argparse.Namespace) -> Path:
@@ -678,6 +693,8 @@ def push(config: Config, args: argparse.Namespace) -> int:
         plan.exceptions = exception_sync.plan_exception_push(
             kibana, exception_files, exceptions_directory, remote,
             {payload["rule_id"]: payload for payload in local if payload["rule_id"] in created},
+            state=exception_sync.state_for(config, exceptions_directory),
+            recreate_missing=_recreate_exceptions(config, args),
         )
     if sync_fleet:
         plan.fleet_profile = _fleet_profile(config, args)
@@ -955,8 +972,9 @@ def _pull_exceptions(kibana: Any, config: Config, args: argparse.Namespace) -> i
     """Bring the local exception files up to date with Kibana (any rule, custom or prebuilt)."""
     directory = _exceptions_directory(config, args)
     print(f"\nPulling exception lists attached to rules in {kibana_target(config)} ...")
-    result = exception_sync.pull_exception_lists(kibana, fetch_rules(kibana), directory)
-    print("\n".join(exception_sync.describe(result, directory)))
+    result = exception_sync.pull_exception_lists(kibana, fetch_rules(kibana), directory,
+                                                 exception_sync.state_for(config, directory))
+    print("\n".join(exception_sync.describe(result, directory, recreate=config.recreate_exceptions)))
     return 0
 
 

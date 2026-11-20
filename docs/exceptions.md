@@ -10,6 +10,7 @@ other's work, and nothing is ever deleted in Kibana.
 - [Files](#files)
 - [How syncing works](#how-syncing-works)
 - [Writing exception lists by hand](#writing-exception-lists-by-hand)
+- [Using exceptions in several installations](#using-exceptions-in-several-installations)
 - [Attachments on pushed rules](#attachments-on-pushed-rules)
 
 ## Settings
@@ -19,45 +20,53 @@ other's work, and nothing is ever deleted in Kibana.
 | `sync_exceptions: true` (default) | Pull and push exception lists |
 | `pull_exceptions`, `push_exceptions` | Override one direction; for example `sync_exceptions: false` with `pull_exceptions: true` only saves them |
 | `exceptions_directory: PATH` | Where the files live (relative to the config file) |
+| `recreate_exceptions: false` (default) | With `true`, push recreates lists and items deleted in Kibana since the last sync; see [Deletions](#deletions) |
 | `preserve_exceptions: true` (default) | Keep the exception lists attached to existing rules in Kibana when pushing; see [Attachments on pushed rules](#attachments-on-pushed-rules) |
 | `--no-exceptions` | Skip exceptions for one pull or push |
 | `--exceptions-directory PATH` | Use another directory for one run |
+| `--recreate-exceptions`, `--no-recreate-exceptions` | Override `recreate_exceptions` for one push |
 
 ## Files
 
 Each list is one YAML file named after its `list_id`, holding:
 - the list;
 - the rules it's attached to (`rules:`);
-- its items: conditions, OS scope, comments, and who made or changed each item and when.
+- its items: conditions, OS scope and comments.
 
-The files keep Kibana's API fields apart from internal ids and version tokens.
-Elastic's detection-rules TOML exception format can't hold `os_types` or
-comment authors, so these files use their own layout.
+The files hold what any installation needs to create the lists, and nothing
+specific to one installation: Kibana's internal ids, version tokens,
+timestamps and authors are left out, and comments keep only their text.
+Elastic's detection-rules TOML exception format can't hold `os_types`, so
+these files use their own layout.
 
-Exceptions belong to one Kibana space, so by default they live in
-`exceptions/<Kibana host>/<space>/` next to the scripts (gitignored), and
-environments never share a directory. Set `exceptions_directory` to keep them
-elsewhere, for example in a private repository: they contain host and user
-names.
+By default they live in `exceptions/<Kibana host>/<space>/` next to the
+scripts (gitignored). Set `exceptions_directory` to keep them elsewhere, for
+example in a private repository, which several installations can share; see
+[Using exceptions in several installations](#using-exceptions-in-several-installations).
+They contain host and user names.
 
 ## How syncing works
 
-Every list and item in a file records Kibana's `updated_at` from its last
-sync. Comparing it with Kibana's current value tells which side changed.
+Each Kibana space has a sync state in the workspace, under
+`state/exceptions/<Kibana host>/<space>.yml`. It records Kibana's `updated_at`
+of every list and item at the last sync with that space. Comparing it with
+Kibana's current value tells which side changed. The sync state belongs to the
+machine that syncs, like `changelogs/`; the exception files don't change when
+it does.
 
 What pull does:
 - **Takes Kibana's changes:** new and changed lists and items from Kibana.
 - **Removes Kibana deletions:** items deleted in Kibana are removed from the file.
 - **Keeps unpushed local changes:** local edits and new local items that haven't been pushed yet stay in the file.
 - **Skips empty lists:** attached lists without items aren't saved, like the Endpoint Security list that Elastic Defend rules carry by default.
-- **Never deletes files:** a file whose list was deleted in Kibana is kept, with a warning.
+- **Never deletes files:** a file whose list was deleted in Kibana is kept, with a warning. A file whose list this Kibana never had is reported as one push creates.
 
 What push does:
-- **Creates:** lists and items that exist only locally, such as ones written by hand.
+- **Creates:** lists and items the Kibana space doesn't have, such as ones written by hand or synced with another installation.
 - **Updates:** lists and items changed locally since the last sync. New comments are appended; existing ones are kept.
 - **Attaches:** each list to the rules in its `rules:`, keeping the rules' other lists. This works for rules created by the same push too.
-- **Records:** after pushing, it writes Kibana's new timestamps into the files.
-- **Protects Kibana's work:** anything changed in Kibana since the last sync is skipped with a warning (pull first), and anything deleted in Kibana since then isn't recreated.
+- **Records:** after pushing, it records Kibana's new state in the sync state.
+- **Protects Kibana's work:** anything changed in Kibana since the last sync is skipped with a warning (pull first), and so is anything Kibana has with different content that was never synced with it. Anything deleted in Kibana since the last sync isn't recreated; see [Deletions](#deletions).
 - **Never deletes:** nothing in Kibana is deleted. Items that only exist in Kibana are left alone and reported.
 
 When the same item changed on both sides, Kibana's version wins: push skips it
@@ -79,6 +88,29 @@ Exceptions: push creates and updates exception lists from exceptions/acme
 Syncing is idempotent. A second pull or push, in either order, finds nothing
 to change and rewrites no files. The test suite covers each case against a
 fake Kibana, and the whole flow was checked against a real Kibana 9.4.
+
+Files written by earlier versions carry Kibana's `created_at` and
+`updated_at` themselves. They count as the space's sync state where they are
+its own: in the space's default directory, or where they match what Kibana
+has. The next pull or push that writes a file moves them into the sync state.
+
+### Deletions
+
+A list or item deleted in Kibana since the last sync is skipped by push, with
+a warning. Pull removes deleted items from their files; delete the file of a
+deleted list yourself, as pull keeps it. To have push recreate what was
+deleted instead, set this in the environment config, or pass
+`--recreate-exceptions` for one push:
+
+```yaml
+recreate_exceptions: true  # default: false
+```
+
+Recreated lists and items are marked in the review and the changelog:
+
+```text
+  + item    Shared tuning / Backup server  (recreated: deleted in Kibana since the last sync)
+```
 
 ## Writing exception lists by hand
 
@@ -108,9 +140,31 @@ items:
   - comment: Approved by the SOC
 ```
 
-When editing pulled or pushed files, keep their `created_at` and `updated_at`
-values: they record the last sync. To recreate a list or item that was deleted
-in Kibana, remove its `created_at` and `updated_at` lines.
+Pulled and pushed files can be edited the same way: the sync state, not the
+file, records the last sync.
+
+## Using exceptions in several installations
+
+The files don't depend on an installation, so the same files can be pushed to
+several. Copy them into each installation's directory, or point the configs of
+several installations at one `exceptions_directory`. Each installation keeps
+its own sync state, so each push and pull is judged against that
+installation's last sync:
+
+- **A new installation** has no sync state: push creates every list and item
+  it lacks, and attaches each list to the rules in its `rules:` that exist
+  there or that the same push creates.
+- **An installation that already has them** with the same content needs
+  nothing, so pushing again, or to it, changes nothing.
+- **A local edit** is pushed to each installation that hasn't changed that
+  item since its last sync.
+- **A change made in one installation** reaches the files with a pull from
+  it, and the other installations with a push.
+- **A deletion in one installation** counts there only.
+
+Where an installation has an item with different content that was never
+synced with it, push skips it; pull from that installation to take its
+version into the files.
 
 ## Attachments on pushed rules
 

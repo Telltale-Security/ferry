@@ -110,6 +110,8 @@ python sync.py push --dry-run --verbose --diff > preview.txt
 | `--changelog-dir PATH` | Where applied-run logs go (default: `changelogs/`) |
 | `--no-exceptions` | Don't push exception lists this run |
 | `--exceptions-directory PATH` | Use another exception directory this run |
+| `--recreate-exceptions` | Recreate exception lists and items deleted in Kibana since the last sync, overriding `recreate_exceptions: false` |
+| `--no-recreate-exceptions` | Skip them this run, overriding `recreate_exceptions: true` |
 | `--no-fleet` | Skip Fleet sync this run |
 | `--fleet-profile PATH` | Use another Fleet profile this run; requires `sync_fleet: true` |
 

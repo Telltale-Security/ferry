@@ -52,8 +52,14 @@ sync_exceptions: true
 # pull_exceptions: true
 # push_exceptions: false
 # Where the files live (default: exceptions/<Kibana host>/<space> next to the
-# scripts, so every environment gets its own directory).
+# scripts). The files hold nothing specific to one installation, so several
+# environments can share a directory; each keeps its sync state in state/.
 # exceptions_directory: ../detection-rules/exceptions/acme
+# Recreate lists and items deleted in Kibana since the last sync (default:
+# false, which skips them with a warning). Lists and items the space never had
+# are always created.
+# --recreate-exceptions and --no-recreate-exceptions override this for one run.
+# recreate_exceptions: false
 
 # Connection settings. Leave them out to use KIBANA_URL, KIBANA_SPACE and
 # ELASTICSEARCH_URL from .env instead.

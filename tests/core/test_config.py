@@ -178,6 +178,11 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(load_config(str(self.write("{}\n"))).create_missing)
         self.assertTrue(load_config(str(self.write("create_missing: true\n"))).create_missing)
 
+    def test_recreating_deleted_exceptions_is_opt_in(self) -> None:
+        self.assertFalse(load_config().recreate_exceptions)
+        self.assertFalse(load_config(str(self.write("{}\n"))).recreate_exceptions)
+        self.assertTrue(load_config(str(self.write("recreate_exceptions: true\n"))).recreate_exceptions)
+
     def test_rejects_invalid_configs(self) -> None:
         cases = [
             ("rules: {}\n", "unknown config key"),
@@ -200,6 +205,7 @@ class ConfigTests(unittest.TestCase):
             ("fleet_profile: []\n", "fleet_profile must be a non-empty string"),
             ('create_missing: "true"\n', "create_missing must be true or false"),
             ("create_missing: null\n", "create_missing must be true or false"),
+            ("recreate_exceptions: null\n", "recreate_exceptions must be true or false"),
             ("telemetry:\n  fallback_index_patterns: logs-*\n", "fallback_index_patterns must be a list"),
             ("telemetry:\n  workers: 0\n", "workers must be an integer >= 1"),
             ("telemetry:\n  workers: true\n", "workers must be an integer >= 1"),

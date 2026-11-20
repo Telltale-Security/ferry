@@ -70,7 +70,8 @@ Elastic checkout, `airgap.json`, `rules/`, `exceptions/`, `profiles/`, `fleet-pr
 | `changelogs/`, `reports/` | This machine's push logs and telemetry reports. |
 | `dist/` | Earlier archives. |
 
-[Fleet sync](fleet.md) profiles and their local sync baselines are included.
+[Fleet sync](fleet.md) profiles and their local sync baselines are included,
+and so is `state/`, the exception sync state of each Kibana space.
 Fleet integration packages are separate Elastic assets: install the required
 versions on the destination stack before pushing policies. They are not part
 of the Python wheel bundle.

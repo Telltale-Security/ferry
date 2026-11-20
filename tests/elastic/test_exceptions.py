@@ -200,21 +200,27 @@ class SyncTestCase(unittest.TestCase):
         isolate_cli(self, self.root)
         self.directory = self.root / "exceptions"
         self.kibana = FakeKibana()
+        # Where sync.py keeps this Kibana's sync state (KIBANA_URL in the command tests).
+        self.state_path = self.root / "state" / "exceptions" / "kibana.example" / "default.yml"
+
+    def state(self):
+        return exceptions.SyncState.load(self.state_path)
 
     def pull(self):
         with self.kibana.serving():
-            return exceptions.pull_exception_lists(None, self.kibana.fetch_rules(), self.directory)
+            return exceptions.pull_exception_lists(None, self.kibana.fetch_rules(), self.directory, self.state())
 
-    def plan(self, created_rules=None):
+    def plan(self, created_rules=None, *, recreate=False):
         with self.kibana.serving():
             local = exceptions.load_local_lists(self.directory)
             return exceptions.plan_exception_push(
                 None, local, self.directory, self.kibana.fetch_rules(), created_rules or {},
+                state=self.state(), recreate_missing=recreate,
             )
 
-    def push(self, created_rules=None):
+    def push(self, created_rules=None, *, recreate=False):
         """Plan and apply like sync.py push does; returns the plan."""
-        plan = self.plan(created_rules)
+        plan = self.plan(created_rules, recreate=recreate)
         with self.kibana.serving(), contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()) as errors:
             done, ok = exceptions.apply_exception_changes(None, plan)
@@ -235,16 +241,20 @@ class SyncTestCase(unittest.TestCase):
         self.directory.mkdir(parents=True, exist_ok=True)
         self.file(name).write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
 
-    def assert_in_sync(self):
-        """Nothing left to push or pull, and no file is rewritten."""
-        before = {path: path.read_text() for path in self.directory.glob("*.yml")}
+    def files(self):
+        paths = [*self.directory.glob("*.yml"), self.state_path]
+        return {path: path.read_text() for path in paths if path.is_file()}
+
+    def assert_in_sync(self, *, recreate=False):
+        """Nothing left to push or pull, and no file or sync state is rewritten."""
+        before = self.files()
         writes = list(self.kibana.writes)
-        plan = self.plan()
+        plan = self.plan(recreate=recreate)
         self.assertTrue(plan.is_empty, exceptions.describe_plan(plan))
         self.assertEqual(plan.skipped, [])
         result = self.pull()
         self.assertEqual((result.created, result.updated, result.kept_local), ([], [], []))
-        self.assertEqual({path: path.read_text() for path in self.directory.glob("*.yml")}, before)
+        self.assertEqual(self.files(), before)
         self.assertEqual(self.kibana.writes, writes)
 
 
@@ -278,9 +288,10 @@ class RoundTripTests(SyncTestCase):
         self.assertEqual(item["entries"][0]["value"], "/usr/local/bin/git")
         self.assertEqual([c["comment"] for c in item["comments"]], ["From an alert", "Also the local build"])
         self.assertEqual(item["comments"][0]["created_by"], "analyst")  # existing comment untouched
-        # The file now records Kibana's new timestamp and the new comment's id.
-        self.assertEqual(self.data()["items"][0]["updated_at"], item["updated_at"])
-        self.assertEqual(self.data()["items"][0]["comments"][1]["created_by"], "pusher")
+        # The sync state records Kibana's new timestamp; the file only the comment text.
+        self.assertEqual(self.state().lists[KEY]["items"]["feed0001"], item["updated_at"])
+        self.assertEqual(self.data()["items"][0]["comments"],
+                         [{"comment": "From an alert"}, {"comment": "Also the local build"}])
         self.assert_in_sync()
 
     def test_changes_made_in_kibana_are_never_overwritten(self):
@@ -308,7 +319,8 @@ class RoundTripTests(SyncTestCase):
 
         plan = self.plan()
         self.assertEqual(plan.changes, [])
-        self.assertIn("deleted in Kibana since it was last synced; not recreated", plan.skipped[0])
+        self.assertIn("deleted in Kibana since it was last synced; not recreated "
+                      "(recreate_exceptions: true recreates it)", plan.skipped[0])
         self.assertEqual(plan.kibana_only, 1)
 
         result = self.pull()
@@ -332,7 +344,7 @@ class RoundTripTests(SyncTestCase):
             "Exceptions for rule - Git download / Local only (new)",
         ])
         names = [item["name"] for item in self.data()["items"]]
-        self.assertEqual(names, ["Renamed locally", "Added in Kibana", "Local only"])
+        self.assertEqual(names, ["Renamed locally", "Local only", "Added in Kibana"])  # the file's order first
         self.push()
         self.assertEqual(self.kibana.items[KEY]["feed0001"]["name"], "Renamed locally")
         self.assertIn("new-local", self.kibana.items[KEY])
@@ -343,10 +355,77 @@ class RoundTripTests(SyncTestCase):
         del self.kibana.lists[KEY], self.kibana.items[KEY]
         plan = self.plan()
         self.assertEqual(plan.changes, [])
-        self.assertIn("deleted in Kibana since it was last synced", plan.skipped[0])
+        self.assertIn("deleted in Kibana since it was last synced; not recreated", plan.skipped[0])
         result = self.pull()
         self.assertEqual(result.missing, [(LIST_ID, [{"rule_id": "rule-git", "name": "Git download"}], self.file())])
         self.assertTrue(self.file().exists())  # files are never deleted
+        warning = f"  WARNING: {self.file().name}: list {LIST_ID} was deleted in Kibana; file kept"
+        self.assertIn(warning, exceptions.describe(result, self.directory))
+        self.assertIn(warning + ", so push recreates the list; delete the file to keep it out of Kibana",
+                      exceptions.describe(result, self.directory, recreate=True))
+
+    def test_recreating_restores_missing_items_and_lists_once(self):
+        self.pull()
+        del self.kibana.items[KEY]["feed0001"]
+        plan = self.push(recreate=True)
+        self.assertEqual([(change.action, change.recreated) for change in plan.changes], [("create item", True)])
+        self.assertEqual(exceptions.describe_plan(plan)[0], "  + item    Exceptions for rule - Git download / "
+                         "Git on test host  (recreated: deleted in Kibana since the last sync)")
+        self.assertEqual(exceptions.summary(plan), "exception list changes: 1 recreated item(s)")
+        self.assertEqual(self.kibana.items[KEY]["feed0001"]["entries"][0]["value"], "/usr/bin/git")
+        self.assert_in_sync(recreate=True)
+
+        del self.kibana.lists[KEY], self.kibana.items[KEY]
+        plan = self.push(recreate=True)
+        self.assertEqual([(change.action, change.recreated) for change in plan.changes],
+                         [("create list", True), ("create item", True)])
+        self.assertEqual(exceptions.summary(plan), "exception list changes: 1 recreated list(s), 1 recreated item(s)")
+        self.assert_in_sync(recreate=True)
+
+    def use(self, kibana, state_path):
+        """Switch to another installation; the exception directory stays the same."""
+        self.kibana, self.state_path = kibana, state_path
+
+    def test_one_directory_serves_several_installations(self):
+        self.pull()
+        data = self.data()
+        self.assertNotIn("updated_at", data["list"])
+        self.assertEqual(data["items"][0]["comments"], [{"comment": "From an alert"}])
+        first, second = (self.kibana, self.state_path), (FakeKibana(), self.root / "state" / "second.yml")
+        second[0].rules["rule-git"] = {"rule_id": "rule-git", "name": "Git download", "enabled": True,
+                                       "exceptions_list": []}
+
+        # Never synced with the second installation: created, not recreated.
+        self.use(*second)
+        plan = self.push()
+        self.assertEqual([(change.action, change.recreated) for change in plan.changes],
+                         [("create list", False), ("create item", False)])
+        self.assertEqual([attachment.rule_id for attachment in plan.attach], ["rule-git"])
+        self.assertEqual(second[0].rules["rule-git"]["exceptions_list"][0]["list_id"], LIST_ID)
+        self.assertEqual(second[0].items[KEY]["feed0001"]["entries"], first[0].items[KEY]["feed0001"]["entries"])
+        self.assertEqual(self.data(), data)  # the files keep no trace of either installation
+        self.assert_in_sync()
+        self.use(*first)
+        self.assert_in_sync()
+
+        # A local edit reaches both, each judged against its own last sync.
+        data["items"][0]["entries"][0]["value"] = "/opt/git/bin/git"
+        self.write(data)
+        for installation in (first, second):
+            self.use(*installation)
+            plan = self.push()
+            self.assertEqual([change.action for change in plan.changes], ["update item"])
+            self.assertEqual(self.kibana.items[KEY]["feed0001"]["entries"][0]["value"], "/opt/git/bin/git")
+        for installation in (first, second):
+            self.use(*installation)
+            self.assert_in_sync()
+
+        # An item deleted in one installation counts as deleted there only.
+        del second[0].items[KEY]["feed0001"]
+        self.use(*second)
+        self.assertIn("deleted in Kibana since it was last synced; not recreated", self.plan().skipped[0])
+        self.use(*first)
+        self.assert_in_sync()
 
     def test_a_list_detached_in_kibana_is_not_attached_again(self):
         self.pull()
@@ -354,6 +433,80 @@ class RoundTripTests(SyncTestCase):
         self.pull()
         self.assertEqual(self.data()["rules"], [])
         self.assert_in_sync()
+
+
+class LegacyFileTests(SyncTestCase):
+    """Files written before sync states existed carry Kibana's timestamps themselves."""
+
+    def setUp(self):
+        super().setUp()
+        self.kibana.add_list()
+        self.kibana.add_item("feed0001")
+        self.kibana.add_item("second", name="Second")
+        self.kibana.add_rule("rule-git", "Git download", KEY)
+
+    def write_legacy(self):
+        def legacy(data):
+            return {key: value for key, value in data.items() if key not in exceptions.INTERNAL_FIELDS}
+
+        self.write({"list": legacy(self.kibana.lists[KEY]), "rules": [{"rule_id": "rule-git", "name": "Git download"}],
+                    "items": [legacy(item) for item in self.kibana.items[KEY].values()]})
+
+    def test_pull_moves_matching_timestamps_into_the_sync_state(self):
+        self.write_legacy()
+        self.pull()
+        self.assertNotIn("updated_at", self.data()["items"][0])
+        self.assertEqual(self.state().lists[KEY]["items"]["feed0001"], self.kibana.items[KEY]["feed0001"]["updated_at"])
+        self.assert_in_sync()
+
+    def test_push_keeps_protecting_what_the_old_timestamps_recorded(self):
+        self.write_legacy()
+        data = self.data()
+        data["items"][0]["name"] = "Edited locally"
+        self.write(data)
+        del self.kibana.items[KEY]["second"]  # deleted in Kibana since the last sync
+        plan = self.push()
+        self.assertEqual([change.action for change in plan.changes], ["update item"])
+        self.assertEqual(plan.skipped, [f"Exceptions for rule - Git download / Second: {exceptions.NOT_RECREATED}"])
+        self.assertNotIn("updated_at", self.data()["items"][1])  # rewritten without them
+        self.assertIn("second", self.state().lists[KEY]["items"])  # still known as deleted
+        self.pull()
+        self.assertEqual([item["item_id"] for item in self.data()["items"]], ["feed0001"])
+        self.assert_in_sync()
+
+    def test_timestamps_of_another_installation_count_as_never_synced(self):
+        self.write_legacy()
+        other = FakeKibana()
+        other._clock = itertools.count(500)  # its own timestamps
+        other.add_list()
+        other.add_item("feed0001", value="/usr/local/bin/git")
+        other.add_rule("rule-git", "Git download", KEY)
+        self.kibana, self.state_path = other, self.root / "state" / "other.yml"
+        plan = self.plan()
+        self.assertEqual([(change.action, change.item_id, change.recreated) for change in plan.changes],
+                         [("create item", "second", False)])
+        self.assertEqual(plan.skipped, ["Exceptions for rule - Git download / Git on test host: exists in Kibana with "
+                                        "different content and was never synced with it; pull first"])
+
+    def test_old_files_in_the_default_directory_are_that_spaces_own(self):
+        self.write_legacy()
+        del self.kibana.lists[KEY], self.kibana.items[KEY]
+        # Nothing in Kibana can confirm the timestamps of a deleted list, so elsewhere it looks new.
+        self.assertEqual([change.action for change in self.plan().changes],
+                         ["create list", "create item", "create item"])
+        with self.kibana.serving():
+            plan = exceptions.plan_exception_push(
+                None, exceptions.load_local_lists(self.directory), self.directory, self.kibana.fetch_rules(), {},
+                state=exceptions.SyncState(legacy_home=True),
+            )
+        self.assertEqual(plan.changes, [])
+        self.assertEqual(plan.skipped, [f"Exceptions for rule - Git download: {exceptions.NOT_RECREATED}"])
+
+        config = Config(workspace=Workspace(self.root), kibana_url="https://kibana.example")
+        self.assertTrue(exceptions.state_for(config, exceptions.default_directory(config)).legacy_home)
+        state = exceptions.state_for(config, self.directory)
+        self.assertFalse(state.legacy_home)
+        self.assertEqual(state.path, self.state_path)
 
 
 class NewListTests(SyncTestCase):
@@ -385,8 +538,12 @@ class NewListTests(SyncTestCase):
         self.assertEqual([r["list_id"] for r in references], ["endpoint_list", "tuning-shared"])
         self.assertEqual(references[1]["id"], self.kibana.lists[("tuning-shared", "single")]["id"])
         recorded = self.data("shared.yml")
-        self.assertEqual(recorded["list"]["created_by"], "pusher")
-        self.assertEqual(recorded["items"][0]["comments"][0]["comment"], "Approved by the SOC")
+        self.assertNotIn("created_by", recorded["list"])
+        self.assertEqual(recorded["items"][0]["comments"], [{"comment": "Approved by the SOC"}])
+        state = self.state().lists[("tuning-shared", "single")]
+        self.assertEqual(state["updated_at"], self.kibana.lists[("tuning-shared", "single")]["updated_at"])
+        self.assertEqual(state["items"], {"backup-host": self.kibana.items[("tuning-shared", "single")]
+                                          ["backup-host"]["updated_at"]})
 
         writes = list(self.kibana.writes)
         plan = self.plan()
@@ -490,6 +647,35 @@ class PushCommandTests(SyncTestCase):
         self.assertNotIn("Kibana already matches", text)
         self.assertEqual(self.kibana.writes, [])
 
+    def test_push_recreates_deleted_exceptions_only_when_asked(self):
+        self.kibana.rules["rule-git"]["exceptions_list"] = [
+            {"id": self.kibana.lists[KEY]["id"], "list_id": LIST_ID, "type": "rule_default", "namespace_type": "single"},
+        ]
+        self.pull()
+        del self.kibana.items[KEY]["feed0001"]
+        for config_text, arguments in ((None, ()), ("recreate_exceptions: true\n", ("--no-recreate-exceptions",))):
+            with self.subTest(config=config_text, arguments=arguments):
+                code, text, _ = self.run_push(*arguments, config_text=config_text)
+                self.assertEqual(code, 0, text)
+                self.assertIn("deleted in Kibana since it was last synced; not recreated "
+                              "(recreate_exceptions: true recreates it)", text)
+                self.assertEqual(self.kibana.writes, [])
+
+        for config_text, arguments in (("recreate_exceptions: true\n", ()), (None, ("--recreate-exceptions",))):
+            self.kibana.items[KEY].pop("feed0001", None)
+            self.kibana.writes.clear()
+            with self.subTest(config=config_text, arguments=arguments):
+                code, text, _ = self.run_push(*arguments, config_text=config_text)
+                self.assertEqual(code, 0, text)
+                self.assertIn("  Exceptions     1  exception list changes: 1 recreated item(s)", text)
+                self.assertIn("(recreated: deleted in Kibana since the last sync)", text)
+                self.assertEqual(self.kibana.writes, ["create item feed0001"])
+                changelog = sorted((self.root / "changelogs").glob("push-*.log"))[-1].read_text()
+                self.assertIn("(recreated: deleted in Kibana since the last sync)", changelog)
+                code, text, _ = self.run_push(*arguments, config_text=config_text)
+                self.assertIn("Kibana already matches; nothing to push.", text)
+                self.assertEqual(self.kibana.writes, ["create item feed0001"])
+
     def test_sync_settings_and_flag_turn_pushing_off(self):
         self.write({"list": {"list_id": "new", "name": "New", "type": "detection", "description": "d"},
                     "rules": [], "items": []})
@@ -553,7 +739,7 @@ class SettingsTests(unittest.TestCase):
 
 
 class RenderTests(unittest.TestCase):
-    def test_files_drop_kibana_internals_and_render_identically(self):
+    def test_files_drop_kibana_internals_and_installation_bookkeeping(self):
         kibana = FakeKibana()
         kibana.add_list()
         first = kibana.add_item("b-item", name="Later")
@@ -562,11 +748,31 @@ class RenderTests(unittest.TestCase):
         text = exceptions.render(document)
         data = yaml.safe_load(text)
         self.assertTrue(text.startswith(exceptions.HEADER))
-        for internal in ("id", "_version", "tie_breaker_id", "version", "immutable"):
+        for internal in ("id", "_version", "tie_breaker_id", "version", "immutable",
+                         "created_at", "created_by", "updated_at", "updated_by"):
             self.assertNotIn(internal, data["list"])
             self.assertNotIn(internal, data["items"][0])
-        self.assertEqual([item["item_id"] for item in data["items"]], ["b-item", "a-item"])  # oldest first
-        self.assertEqual(text, exceptions.render({**document, "items": [first, second]}))
+        self.assertEqual(data["items"][0]["comments"], [{"comment": "From an alert"}])
+        self.assertEqual([item["item_id"] for item in data["items"]], ["a-item", "b-item"])  # the document's order
+        self.assertEqual(text, exceptions.render(yaml.safe_load(text)))
+
+    def test_state_path_is_per_kibana_host_port_and_space(self):
+        workspace = Workspace(TOOL_ROOT)
+        cases = (
+            (Config(workspace=workspace, kibana_url="https://localhost:15601"), "localhost_15601/default.yml"),
+            (Config(workspace=workspace, kibana_url="https://kibana.test"), "kibana.test/default.yml"),
+            (Config(workspace=workspace, cloud_id="acme-prod:ZXhhbXBsZQ==", kibana_space="SOC team"),
+             "acme-prod/SOC_team.yml"),
+        )
+        for config, expected in cases:
+            self.assertEqual(exceptions.state_path(config), TOOL_ROOT / "state" / "exceptions" / expected)
+
+    def test_invalid_state_stops_the_sync(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "state.yml"
+            path.write_text("lists:\n- list_id: x\n  namespace_type: other\n  items: {}\n", encoding="utf-8")
+            with self.assertRaisesRegex(ToolError, "invalid exception sync state"):
+                exceptions.SyncState.load(path)
 
     def test_default_directory_is_per_kibana_host_and_space(self):
         self.assertEqual(

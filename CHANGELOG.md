@@ -15,6 +15,14 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 - The push review shows every Fleet policy setting push changes, with Fleet's
   value and the value push writes, and the overview counts Fleet changes.
   Settings that may hold credentials only say that they change.
+- Exception files can be pushed to several installations. Each Kibana space
+  keeps its own sync state in `state/exceptions/<Kibana host>/<space>.yml`,
+  so push creates the lists and items a new installation lacks, and pushing
+  again, or to an installation that already has them, changes nothing.
+  Several environments can share one `exceptions_directory`.
+- `recreate_exceptions: true` in the config, or `--recreate-exceptions`, lets
+  push recreate exception lists and items deleted in Kibana since the last
+  sync. The review and the changelog mark them as recreated.
 
 ### Changed
 
@@ -29,6 +37,13 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 - `build_profile.py` disables local rules that are absent from Kibana by
   default; `--keep-missing` restores the previous behavior.
   `build_profile_from_states` now defaults to `disable_missing=True`.
+- Exception files no longer hold Kibana's timestamps and authors, and their
+  comments keep only the text. Files written by earlier versions keep
+  working: their timestamps count as the sync state of the space whose
+  default directory holds them, or where they match what Kibana has, and the
+  next pull or push that writes a file moves them into the sync state. Items
+  keep their order in a file; new items from Kibana follow in the order
+  Kibana created them.
 
 ### Removed
 
