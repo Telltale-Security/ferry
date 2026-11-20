@@ -65,7 +65,9 @@ class _ReadClient:
         else:
             yield str(self.connection.ca_certs) if self.connection.ca_certs is not None else True
 
-    def _request(self, method: str, path: str, *, privilege: str, **kwargs: Any) -> dict[str, Any]:
+    def _request(self, method: str, path: str, *, privilege: str, list_body: bool = False,
+                 **kwargs: Any) -> dict[str, Any]:
+        """One request; ``list_body`` also accepts a JSON list, which a few Kibana APIs return."""
         session = self._session
         if self.service == "Kibana" and self.connection.browser_auth is not None and session is None:
             from .browser_auth import kibana_session
@@ -104,7 +106,7 @@ class _ReadClient:
                 body = response.json()
             except (ValueError, requests.exceptions.JSONDecodeError):
                 raise IncompleteResponse(f"{self.service} returned invalid JSON") from None
-            if not isinstance(body, dict):
+            if not isinstance(body, dict) and not (list_body and isinstance(body, list)):
                 raise IncompleteResponse(f"{self.service} returned a response without an object body")
             return body
         except requests.exceptions.SSLError:

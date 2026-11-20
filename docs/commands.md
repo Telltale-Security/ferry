@@ -105,6 +105,8 @@ python sync.py push --dry-run --verbose --diff > preview.txt
 | `--all` | Push every local rule; the ones the profile disables are pushed disabled |
 | `--create-missing` | Create every local rule that is missing from Kibana, disabled unless the profile enables it; sets `create_missing: true` for this run |
 | `--no-create-missing` | Only create the missing rules the profile enables, overriding `create_missing: true` |
+| `--start-ml-jobs` | Set up and start the jobs of enabled machine learning rules, overriding `start_ml_jobs: false`; see [Machine learning jobs](ml-jobs.md) |
+| `--no-start-ml-jobs` | Leave machine learning jobs alone, overriding `start_ml_jobs: true` |
 | `-v`, `--verbose` | List every rule instead of the first 20 per section |
 | `--diff` | Show every changed line and list item of updated rules |
 | `--changelog-dir PATH` | Where applied-run logs go (default: `changelogs/`) |
@@ -178,6 +180,7 @@ Pushing the rules the profile enables (--all pushes every rule)
 | Untouched | Kibana rules that aren't in the rule directories |
 | Exceptions | Exception list changes; see [Exceptions](exceptions.md) |
 | Fleet | Agent and integration policies push creates or updates, and integrations it installs, with `sync_fleet: true`; the review lists every install and changed setting. See [Reviewing Fleet changes](fleet.md#reviewing-fleet-changes) |
+| ML jobs | Jobs of enabled machine learning rules push sets up and starts, with `start_ml_jobs: true`; see [Machine learning jobs](ml-jobs.md) |
 
 Each section then lists its rules. The viewer includes every rule and full
 field diffs. Printed previews show the first 20 rules per section;

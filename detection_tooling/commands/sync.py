@@ -31,6 +31,8 @@ from detection_tooling import exceptions as exception_sync
 from detection_tooling import fleet as fleet_sync
 from detection_tooling import rule_settings
 from detection_tooling.fleet_client import fleet_client
+from detection_tooling import ml_jobs
+from detection_tooling.ml_client import ml_client
 from detection_tooling import upstream
 from detection_tooling.elastic import (
     export_custom_rules,
@@ -85,6 +87,16 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     missing.add_argument(
         "--no-create-missing", dest="create_missing", action="store_false",
         help="only create the missing rules the profile enables this run (overrides create_missing)",
+    )
+    ml = push_parser.add_mutually_exclusive_group()
+    ml.add_argument(
+        "--start-ml-jobs", dest="start_ml_jobs", action="store_true", default=None,
+        help="set up and start the jobs of enabled machine learning rules; the review lists them first "
+             "(default: the config's start_ml_jobs, false)",
+    )
+    ml.add_argument(
+        "--no-start-ml-jobs", dest="start_ml_jobs", action="store_false",
+        help="leave machine learning jobs alone this run (overrides start_ml_jobs)",
     )
     mode = push_parser.add_mutually_exclusive_group()
     mode.add_argument(
@@ -192,6 +204,11 @@ def _create_missing(config: Config, args: argparse.Namespace) -> bool:
     return config.create_missing if value is None else value
 
 
+def _start_ml_jobs(config: Config, args: argparse.Namespace) -> bool:
+    value = getattr(args, "start_ml_jobs", None)
+    return config.start_ml_jobs if value is None else value
+
+
 def _install_integrations(config: Config, args: argparse.Namespace) -> bool:
     value = getattr(args, "install_integrations", None)
     return config.install_integrations if value is None else value
@@ -267,11 +284,14 @@ class PushPlan:
     fleet: Any = None
     fleet_client: Any = field(default=None, repr=False)
     fleet_profile: Path | None = None
+    ml: Any = None
+    ml_client: Any = field(default=None, repr=False)
 
     @property
     def is_empty(self) -> bool:
         return (not (self.create or self.update or self.enable or self.disable)
-                and self.exceptions.is_empty and (self.fleet is None or self.fleet.is_empty))
+                and self.exceptions.is_empty and (self.fleet is None or self.fleet.is_empty)
+                and (self.ml is None or self.ml.is_empty))
 
 
 def _version(payload: dict[str, Any]) -> int | None:
@@ -508,6 +528,8 @@ def print_plan(
         ))
     if plan.fleet is not None:
         rows.append(("Fleet", len(plan.fleet.changes) + len(plan.fleet.installs), plan.fleet.summary()))
+    if plan.ml is not None:
+        rows.append(("ML jobs", len(plan.ml.starts), plan.ml.summary()))
 
     scope = "every local rule" if push_all else "the rules the profile enables (--all pushes every rule)"
     print(f"Pushing {scope}")
@@ -551,6 +573,13 @@ def print_plan(
             print(line)
         if not full_diff:
             print("  Use --diff to see every changed setting, line and list item.")
+    if plan.ml is not None and (plan.ml.starts or plan.ml.problems):
+        print("\n" + paint(
+            f"Machine learning jobs ({len(plan.ml.starts)}): push sets up and starts the jobs enabled machine "
+            "learning rules use, before it pushes rules. It never stops a job.", CYAN, color,
+        ))
+        for line in plan.ml.describe(color=color):
+            print(line)
     if verbose:
         _print_section("Not pushed", plan.not_pushed, verbose, lambda change: "", color)
         _print_section("Untouched", plan.unmanaged, verbose, lambda change: f"  ({state(change.enabled)})", color)
@@ -616,10 +645,15 @@ def apply_plan(
         print("Applying Fleet policy changes ...")
         if not fleet_sync.apply_plan(plan.fleet_client, plan.fleet):
             return False
+    ml_succeeded = True
+    if plan.ml is not None and not plan.ml.is_empty:
+        # Before the rules, so enabled rules find their jobs running.
+        print("Starting machine learning jobs ...")
+        ml_succeeded = ml_jobs.apply_ml_jobs(plan.ml_client, plan.ml)
     if kibana is None:
-        return True
+        return ml_succeeded
     by_id = {payload["rule_id"]: payload for payload in local}
-    succeeded = True
+    succeeded = ml_succeeded
     exceptions_done: list[exception_sync.ExceptionChange] = []
     if plan.exceptions.changes:
         # Before the rule import, so imported rules can refer to new lists.
@@ -725,6 +759,13 @@ def push(config: Config, args: argparse.Namespace) -> int:
             state=exception_sync.state_for(config, exceptions_directory),
             recreate_missing=_recreate_exceptions(config, args),
         )
+    if kibana is not None and _start_ml_jobs(config, args):
+        enabled_ml_rules = ml_jobs.ml_rules(local)
+        if enabled_ml_rules:
+            plan.ml_client = ml_client(config)
+            print(f"Reading the machine learning jobs of {len(enabled_ml_rules)} enabled rule(s) in {target} ...")
+            plan.ml = ml_jobs.plan_ml_jobs(plan.ml_client, enabled_ml_rules,
+                                           install_missing=_install_integrations(config, args))
     if sync_fleet:
         plan.fleet_profile = _fleet_profile(config, args)
         profile_data = fleet_sync.load_profile(plan.fleet_profile)
@@ -749,6 +790,8 @@ def push(config: Config, args: argparse.Namespace) -> int:
     if plan.is_empty:
         if plan.exceptions.skipped:
             print(f"Nothing to push; {len(plan.exceptions.skipped)} exception change(s) were skipped (see above).")
+        elif plan.ml is not None and plan.ml.problems:
+            print(f"Nothing to push; {len(plan.ml.problems)} machine learning job(s) can't be started (see above).")
         else:
             print("Kibana already matches; nothing to push.")
         return 0

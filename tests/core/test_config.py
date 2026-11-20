@@ -178,6 +178,10 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(load_config(str(self.write("{}\n"))).create_missing)
         self.assertTrue(load_config(str(self.write("create_missing: true\n"))).create_missing)
 
+    def test_starting_ml_jobs_is_opt_in(self) -> None:
+        self.assertFalse(load_config().start_ml_jobs)
+        self.assertTrue(load_config(str(self.write("start_ml_jobs: true\n"))).start_ml_jobs)
+
     def test_recreating_deleted_exceptions_is_opt_in(self) -> None:
         self.assertFalse(load_config().recreate_exceptions)
         self.assertFalse(load_config(str(self.write("{}\n"))).recreate_exceptions)
@@ -212,6 +216,7 @@ class ConfigTests(unittest.TestCase):
             ("create_missing: null\n", "create_missing must be true or false"),
             ('install_integrations: "no"\n', "install_integrations must be true or false"),
             ("recreate_exceptions: null\n", "recreate_exceptions must be true or false"),
+            ('start_ml_jobs: "yes"\n', "start_ml_jobs must be true or false"),
             ("telemetry:\n  fallback_index_patterns: logs-*\n", "fallback_index_patterns must be a list"),
             ("telemetry:\n  workers: 0\n", "workers must be an integer >= 1"),
             ("telemetry:\n  workers: true\n", "workers must be an integer >= 1"),

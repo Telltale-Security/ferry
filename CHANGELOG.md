@@ -28,6 +28,11 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
   so push creates the lists and items a new installation lacks, and pushing
   again, or to an installation that already has them, changes nothing.
   Several environments can share one `exceptions_directory`.
+- `start_ml_jobs: true` in the config, or `sync.py push --start-ml-jobs`, makes
+  push set up and start the anomaly detection jobs of enabled machine
+  learning rules, from Kibana's ML modules or the integration packages that
+  bring them, before it pushes the rules. The review and the changelog list
+  every job first, and push never stops one. Off by default.
 - `sync.py pull` keeps the settings analysts change on prebuilt rules in
   Kibana, such as a rule name override, as per-rule overrides in the profile,
   so push no longer reverts them. It uses the fields Kibana marks as

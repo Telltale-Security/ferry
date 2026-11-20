@@ -46,7 +46,7 @@ TOP_LEVEL_KEYS = (
     "rule_dirs", "pull_directory", "profile", "cloud_id", "api_key_env", "ignore_ssl_errors",
     "preserve_exceptions", "sync_exceptions", "pull_exceptions", "push_exceptions", "exceptions_directory",
     "recreate_exceptions",
-    "sync_fleet", "fleet_profile", "install_integrations", "create_missing",
+    "sync_fleet", "fleet_profile", "install_integrations", "create_missing", "start_ml_jobs",
     *SECTIONS,
 )
 
@@ -133,6 +133,8 @@ class Config:
     install_integrations: bool = True
     # Push creates every local rule missing from Kibana, enabled only where the profile says so.
     create_missing: bool = False
+    # Push sets up and starts the anomaly detection jobs of enabled machine learning rules.
+    start_ml_jobs: bool = False
     browser: BrowserConfig = field(default_factory=BrowserConfig)
     telemetry: Telemetry = field(default_factory=Telemetry)
     upstream: UpstreamConfig = field(default_factory=UpstreamConfig)
@@ -383,6 +385,7 @@ def load_config(
     fleet_profile = _string(data, "fleet_profile", where)
     install_integrations = boolean("install_integrations", True)
     create_missing = boolean("create_missing", False)
+    start_ml_jobs = boolean("start_ml_jobs", False)
 
     enabled_only = telemetry.get("enabled_only", False)
     if not isinstance(enabled_only, bool):
@@ -413,6 +416,7 @@ def load_config(
         fleet_profile=_resolve(fleet_profile, base) if fleet_profile else None,
         install_integrations=install_integrations,
         create_missing=create_missing,
+        start_ml_jobs=start_ml_jobs,
         browser=BrowserConfig(
             executable=_resolve(browser_executable, base) if browser_executable else None,
             timeout=_integer(browser, "timeout", f"{where}browser.", 300),

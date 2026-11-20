@@ -218,6 +218,70 @@ class FleetSyncTests(unittest.TestCase):
         self.assertIn("Create agent policy: Test Linux", confirm.call_args.args[0])
         self.assertIs(apply.call_args.args[1].fleet, self.plan)
 
+    def test_ml_jobs_are_opt_in_and_start_before_rules_are_pushed(self):
+        from detection_tooling import ml_jobs
+        from detection_tooling.elastic import ImportResult
+
+        self.rule_loader.side_effect = None
+        self.rule_loader.return_value = [LocalRule("ml", "ML rule", self.root / "ml.toml", {
+            "rule_id": "ml", "name": "ML rule", "type": "machine_learning", "enabled": True,
+            "machine_learning_job_id": ["v3_sudo"], "anomaly_threshold": 70,
+        })]
+        self.rule_profile.side_effect = None
+        self.rule_profile.return_value = None
+        self.rule_client.side_effect = None
+        self.rule_client.return_value = object()
+        plan = ml_jobs.MlPlan(starts=[ml_jobs.JobStart("v3_sudo", ("ML rule",), "missing", module="security_linux_v3")],
+                              module_sizes={"security_linux_v3": 14})
+        order = []
+        config = replace(self.config, rule_dirs=(self.root,), sync_fleet=False)
+        cases = ((config, (), False), (config, ("--start-ml-jobs",), True),
+                 (replace(config, start_ml_jobs=True), (), True),
+                 (replace(config, start_ml_jobs=True), ("--no-start-ml-jobs",), False))
+        for case_config, arguments, expected in cases:
+            order.clear()
+            with self.subTest(arguments=arguments, configured=case_config.start_ml_jobs), \
+                    patch.object(sync, "fetch_rules", return_value={}), \
+                    patch.object(sync, "ml_client", return_value="ml-client") as client, \
+                    patch.object(sync.ml_jobs, "plan_ml_jobs", return_value=plan) as planner, \
+                    patch.object(sync.ml_jobs, "apply_ml_jobs", side_effect=lambda *_: order.append("ml") or True), \
+                    patch.object(sync, "import_rules", side_effect=lambda *_a, **_k: order.append("rules")
+                                 or ImportResult()), \
+                    patch.object(sync, "set_enabled"):
+                self.assertEqual(self.push("--force", *arguments, config=case_config), 0)
+                self.assertEqual(planner.called, expected)
+                self.assertEqual(order, ["ml", "rules"] if expected else ["rules"])
+                if expected:
+                    self.assertEqual(planner.call_args.args[0], "ml-client")
+                    self.assertEqual([rule["rule_id"] for rule in planner.call_args.args[1]], ["ml"])
+                    self.assertIn("Set up module security_linux_v3: creates its 14 jobs, closed", self.output.getvalue())
+                else:
+                    client.assert_not_called()
+
+    def test_jobs_that_cant_be_started_are_not_reported_as_matching(self):
+        from detection_tooling import ml_jobs
+
+        self.rule_loader.side_effect = None
+        self.rule_loader.return_value = [LocalRule("ml", "ML rule", self.root / "ml.toml", {
+            "rule_id": "ml", "name": "ML rule", "type": "machine_learning", "enabled": True,
+            "machine_learning_job_id": ["nowhere"], "anomaly_threshold": 70,
+        })]
+        self.rule_profile.side_effect = None
+        self.rule_profile.return_value = None
+        self.rule_client.side_effect = None
+        self.rule_client.return_value = object()
+        remote = {"ml": {"rule_id": "ml", "name": "ML rule", "type": "machine_learning", "enabled": True,
+                         "machine_learning_job_id": ["nowhere"], "anomaly_threshold": 70}}
+        plan = ml_jobs.MlPlan(problems=["nowhere (for 'ML rule'): no Kibana ML module or integration package defines it"])
+        config = replace(self.config, rule_dirs=(self.root,), sync_fleet=False, start_ml_jobs=True)
+        with patch.object(sync, "fetch_rules", return_value=remote), patch.object(sync, "ml_client"), \
+                patch.object(sync.ml_jobs, "plan_ml_jobs", return_value=plan):
+            self.assertEqual(self.push("--force", config=config), 0)
+        text = self.output.getvalue()
+        self.assertIn("  Not started: nowhere (for 'ML rule')", text)
+        self.assertIn("Nothing to push; 1 machine learning job(s) can't be started (see above).", text)
+        self.assertNotIn("Kibana already matches", text)
+
     def test_no_fleet_override_skips_fleet(self):
         with self.assertRaisesRegex(ToolError, "no rule directories configured"):
             self.push("--no-fleet")

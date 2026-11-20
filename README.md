@@ -22,6 +22,7 @@ library. Each Elastic version your configs use gets its own checkout in
 - [Commands](docs/commands.md): every command and option in detail
 - [Exceptions](docs/exceptions.md): keeping rule exception lists in Git
 - [Fleet policies](docs/fleet.md): optional complementary sync of agent and integration policies
+- [Machine learning jobs](docs/ml-jobs.md): optionally starting the jobs of enabled machine learning rules
 - [Upstream updates](docs/upstream-updates.md): updating and pinning Elastic rules and publishing a review branch
 - [Air-gapped machines](docs/air-gapped.md): bundling the tooling and its dependencies for a machine without internet access
 - [Library API](docs/library.md): using profiles, lightweight clients and telemetry in applications
@@ -73,6 +74,7 @@ The config file holds:
 | `ignore_ssl_errors` | Skip TLS certificate verification for Kibana, Elasticsearch and the HTTPS rules repository that publishing pushes to; the `IGNORE_SSL_ERRORS` environment variable sets it too. See [Certificate errors](docs/upstream-updates.md#certificate-errors) |
 | `preserve_exceptions`, `sync_exceptions`, `exceptions_directory`, `recreate_exceptions` | Exception handling; see [Exceptions](docs/exceptions.md#settings) |
 | `create_missing` | Let push create every rule that is missing from Kibana, disabled unless the profile enables it; see [Which rules are pushed](docs/commands.md#which-rules-are-pushed) |
+| `start_ml_jobs` | Let push set up and start the anomaly detection jobs of enabled machine learning rules (default: `false`); see [Machine learning jobs](docs/ml-jobs.md) |
 | `sync_fleet`, `fleet_profile` | Fleet policy sync, disabled by default, with a separate profile under `fleet-profiles/`; see [Fleet policies](docs/fleet.md) |
 | `install_integrations` | Let push install the integration packages that its Fleet policies need and the destination lacks, after listing them in the review (default: `true`); see [Integration packages](docs/fleet.md#integration-packages) |
 | `telemetry` | Defaults for `validate.py telemetry` |

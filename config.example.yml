@@ -29,6 +29,12 @@ profile: profiles/example.yml
 # --create-missing and --no-create-missing override this for one run.
 create_missing: false
 
+# Set up and start the anomaly detection jobs of enabled machine learning rules
+# before pushing them (default: false). The review and changelog list every job
+# first; push never stops one. See docs/ml-jobs.md.
+# --start-ml-jobs and --no-start-ml-jobs override this for one run.
+# start_ml_jobs: false
+
 # Sync Fleet agent and integration policies alongside rules (default: false).
 # build_profile.py captures them in the Fleet profile; push applies it.
 # Push merges with existing configuration; local Fleet profile values win
