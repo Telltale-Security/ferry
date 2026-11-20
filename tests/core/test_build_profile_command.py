@@ -12,7 +12,8 @@ import yaml
 
 from detection_tooling import ToolError, cli, fleet
 from detection_tooling.commands import build_profile
-from detection_tooling.profiles import profile_enabled_states
+from detection_tooling.profiles import apply_profile, load_profile, profile_enabled_states
+from detection_tooling.rules import LocalRule
 from tests.core.test_fleet import FakeFleet, agent, integration
 
 RULES = {
@@ -161,6 +162,126 @@ class BuildProfileCommandTests(unittest.TestCase):
             self.run_command("--output", str(self.fleet_profile), "--fleet-output", str(self.fleet_profile))
         with self.assertRaisesRegex(ToolError, "no rule profile to write"):
             self.run_command("--base", str(self.rule_profile))
+
+
+class MergeProfileCommandTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.output = self.root / "combined.yml"
+
+    def write_profile(self, name, data):
+        path = self.root / name
+        path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        return str(path)
+
+    def merge(self, *paths, answers=(), options=()):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), patch("builtins.input", side_effect=answers) as prompt:
+            code = build_profile.main(["--merge", *paths, "--output", str(self.output), *options])
+        self.assertEqual(code, 0)
+        return load_profile(self.output).data, stdout.getvalue(), prompt
+
+    def test_merge_three_profiles_without_loading_config(self):
+        one = self.write_profile("one.yml", {
+            "defaults": {"enabled": False, "tags_append": ["One"]},
+            "rules": {
+                "shared": {"enabled": False, "severity": "high", "tags_append": ["Shared"]},
+                "disabled": {"enabled": False},
+            },
+        })
+        two = self.write_profile("two.yml", {
+            "rules": {"shared": {"enabled": True, "severity": "low"}, "other": {"enabled": True}},
+        })
+        three = self.write_profile("three.yml", {
+            "defaults": {"tags_append": ["Two", "One"]},
+            "rules": {"shared": {"risk_score": 65}, "other": {"enabled": False}},
+        })
+        # Keep the other rule enabled, disable shared, and take shared severity from two.
+        with patch.object(build_profile, "load", side_effect=AssertionError("config loaded")):
+            data, stdout, prompt = self.merge(one, two, three, answers=("", "1", "2"))
+
+        self.assertEqual(prompt.call_count, 3)
+        self.assertIn(two, stdout)
+        self.assertIn("field 'severity'", stdout)
+        self.assertEqual(data, {
+            "schema_version": 1,
+            "name": "combined",
+            "defaults": {"enabled": False, "tags_append": ["One", "Two"]},
+            "rules": {
+                "disabled": {"enabled": False},
+                "other": {"enabled": True},
+                "shared": {"enabled": False, "severity": "low", "tags_append": ["Shared"], "risk_score": 65},
+            },
+        })
+
+    def test_match_entries_use_each_profiles_own_order_and_metadata(self):
+        one = self.write_profile("one.yml", {
+            "defaults": {"enabled": False},
+            "match": [
+                {"where": {"type": "query"}, "set": {"tags_append": ["Local"]}},
+                {"where": {"tags_contain_all": ["Local", "Linux"]}, "set": {"enabled": True}},
+                {"where": {"tags_contain_any": ["Noisy"]}, "set": {"enabled": False}},
+            ],
+            "rules": {"remote": {"enabled": True}},
+        })
+        two = self.write_profile("two.yml", {
+            "defaults": {"enabled": False},
+            "match": [
+                {"where": {"tags_contain_any": ["Windows", "Local"]}, "set": {"enabled": True}},
+                {"where": {"tags_contain_all": ["Linux", "Noisy"]}, "set": {"risk_score": 40}},
+            ],
+        })
+        rules = [
+            LocalRule(rule_id, rule_id, self.root / f"{rule_id}.toml",
+                      {"rule_id": rule_id, "type": "query", "tags": tags})
+            for rule_id, tags in (
+                ("linux", ["Linux"]), ("noisy", ["Linux", "Noisy"]),
+                ("windows", ["Windows"]), ("other", []),
+            )
+        ]
+        with (
+            patch.object(build_profile, "load") as config,
+            patch.object(build_profile, "load_rules", return_value=rules),
+        ):
+            config.return_value.rule_dirs = (self.root,)
+            data, stdout, prompt = self.merge(one, two, answers=("a",))
+
+        prompt.assert_called_once()
+        self.assertIn("1 rule ID(s) outside", stdout)
+        actual = [dict(rule.payload) for rule in rules] + [{"rule_id": "remote"}]
+        apply_profile(actual, data)
+        self.assertEqual([rule["enabled"] for rule in actual], [True, False, True, False, True])
+        self.assertEqual(actual[1]["tags"], ["Linux", "Noisy", "Local"])
+        self.assertEqual(actual[1]["risk_score"], 40)
+
+    def test_defaults_conflict_is_reused_for_rules_inheriting_it(self):
+        one = self.write_profile("one.yml", {"defaults": {"enabled": False}, "rules": {"one": {"risk_score": 10}}})
+        two = self.write_profile("two.yml", {"defaults": {"enabled": True}})
+
+        data, _, prompt = self.merge(one, two, answers=("1",))
+
+        prompt.assert_called_once()
+        self.assertEqual(data["defaults"], {"enabled": False})
+        self.assertEqual(data["rules"], {"one": {"risk_score": 10}})
+
+    def test_unresolved_conflict_preserves_existing_output(self):
+        one = self.write_profile("one.yml", {"rules": {"shared": {"enabled": False}}})
+        two = self.write_profile("two.yml", {"rules": {"shared": {"enabled": True}}})
+        self.output.write_text("original", encoding="utf-8")
+        arguments = ["--merge", one, two, "--output", str(self.output)]
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            patch("builtins.input", side_effect=EOFError) as prompt,
+        ):
+            with self.assertRaisesRegex(ToolError, "use --overwrite"):
+                build_profile.main(arguments)
+            prompt.assert_not_called()
+            with self.assertRaisesRegex(ToolError, "input ended"):
+                build_profile.main([*arguments, "--overwrite"])
+
+        self.assertEqual(self.output.read_text(encoding="utf-8"), "original")
 
 
 if __name__ == "__main__":

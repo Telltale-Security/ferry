@@ -3,13 +3,15 @@
 Without output options, the rule profile goes to the config's profile and,
 with sync_fleet: true, the Fleet profile to the config's Fleet profile path.
 An existing file is only replaced with --overwrite. --base and --fleet-base
-refresh a profile, keeping what was edited in it.
+refresh a profile, keeping what was edited in it. --merge combines existing
+rule profiles into one file without reading Kibana.
 """
 
 from __future__ import annotations
 
 import argparse
 import copy
+import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -23,7 +25,8 @@ from detection_tooling.config import Config
 from detection_tooling.elastic import kibana_target
 from detection_tooling.fleet_client import fleet_client
 from detection_tooling.grouping import describe_where
-from detection_tooling.profiles import apply_profile, load_profile, profile_enabled_states, write_profile
+from detection_tooling.profile_merge import Choices, merge_profiles
+from detection_tooling.profiles import PROFILE_HEADER, apply_profile, load_profile, profile_enabled_states, write_profile
 from detection_tooling import rule_settings
 from detection_tooling.rules import load_rules, payloads
 
@@ -36,7 +39,14 @@ HEADER = (
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     rules = parser.add_argument_group("rule profile")
-    rules.add_argument("--output", metavar="PATH", help="rule profile to write (default: the config's profile)")
+    rules.add_argument(
+        "--output", metavar="PATH",
+        help="rule profile to write; required for --merge (otherwise defaults to the config's profile)",
+    )
+    rules.add_argument(
+        "--merge", nargs="+", metavar="PROFILE",
+        help="combine at least two rule profiles; requires --output and prompts on conflicts",
+    )
     rules.add_argument(
         "--base", metavar="PATH", help="existing rule profile whose match entries, defaults and tuning are kept",
     )
@@ -68,7 +78,13 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--overwrite", action="store_true",
         help="replace existing output files; refreshing a profile in place with --base or --fleet-base needs it too",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.merge:
+        if len(args.merge) < 2 or not args.output:
+            parser.error("--merge needs at least two profiles and --output PATH")
+        if args.base or args.fleet_output or args.fleet_base or args.no_group or args.keep_missing:
+            parser.error("--merge cannot be used with --base, --fleet-output, --fleet-base, --no-group or --keep-missing")
+    return args
 
 
 def _outputs(args: argparse.Namespace, config: Config) -> tuple[Path | None, Path | None]:
@@ -93,14 +109,81 @@ def _outputs(args: argparse.Namespace, config: Config) -> tuple[Path | None, Pat
     return rules_output, fleet_output
 
 
-def _check_output(path: Path, label: str, base_option: str, overwrite: bool) -> None:
+def _check_output(path: Path, label: str, base_option: str | None, overwrite: bool) -> None:
     if path.is_dir():
         raise ToolError(f"{label} output is a directory: {path}")
     if path.exists() and not overwrite:
-        raise ToolError(
-            f"{label} already exists: {path}; use --overwrite to build a new one, "
-            f"or {base_option} {path} --overwrite to refresh it"
-        )
+        hint = "use --overwrite to replace it"
+        if base_option:
+            hint = f"use --overwrite to build a new one, or {base_option} {path} --overwrite to refresh it"
+        raise ToolError(f"{label} already exists: {path}; {hint}")
+
+
+def _merge_rules(args: argparse.Namespace) -> int:
+    output = resolve_cli_path(args.output)
+    _check_output(output, "rule profile", None, args.overwrite)
+    profiles = [load_profile(resolve_cli_path(path)) for path in args.merge]
+    local_rules = []
+    if any(profile.data.get("match") for profile in profiles):
+        config = load(args, elastic=False)
+        if not config.rule_dirs:
+            raise ToolError("merging profiles with match entries needs rule directories; pass --rules-dir "
+                            "or set rule_dirs in the config")
+        config = load(args)
+        local_rules = load_rules(config.rule_dirs, use_cache=args.use_cache,
+                                 cache_dir=config.workspace.rules_cache, progress=print)
+        if not local_rules:
+            raise ToolError("no local rule definitions were found for the profiles' match entries")
+        local_ids = {rule.id for rule in local_rules}
+        outside_catalog = {rule_id for profile in profiles for rule_id in (profile.data.get("rules") or {})} - local_ids
+        print(f"Evaluating match entries for {len(local_rules)} local rule(s).")
+        if outside_catalog:
+            print(f"Keeping defaults and per-rule assignments for {len(outside_catalog)} rule ID(s) "
+                  "outside the local rule directories.")
+
+    enable_remaining = False
+
+    def resolve(scope: str, field: str, choices: Choices) -> int:
+        nonlocal enable_remaining
+        preferred = next((index for index, (value, _) in enumerate(choices) if value is True), None)
+        if field != "enabled":
+            preferred = None
+        if enable_remaining and preferred is not None:
+            return preferred
+        print(f"\nConflict for {scope}, field {field!r}")
+        options = {}
+        for index, (value, paths) in enumerate(choices):
+            number = str(index + 1)
+            options[number] = index
+            recommendation = " (default)" if index == preferred else ""
+            print(f"  {number}. {json.dumps(value, sort_keys=True)} from {', '.join(str(path) for path in paths)}"
+                  f"{recommendation}")
+        prompt = "Choose a number or [q] cancel: "
+        if preferred is not None:
+            prompt = "Choose a number, Enter to enable, [a] enable all remaining, or [q] cancel: "
+        while True:
+            try:
+                answer = input(prompt).strip().lower()
+            except EOFError:
+                raise ToolError("input ended before all profile conflicts were resolved; no profile was written") from None
+            if answer == "q":
+                raise ToolError("profile merge cancelled; no profile was written")
+            if answer in options:
+                return options[answer]
+            if preferred is not None and answer in ("", "a"):
+                enable_remaining = answer == "a"
+                return preferred
+            print("Choose one of the listed options.")
+
+    data = merge_profiles(profiles, name=args.name or output.stem,
+                          catalog={rule.id: rule.payload for rule in local_rules}, resolve=resolve)
+    try:
+        write_profile(output, data, overwrite=args.overwrite,
+                      rule_names={rule.id: rule.name for rule in local_rules}, header=PROFILE_HEADER)
+    except OSError as exc:
+        raise ToolError(f"could not write the rule profile {output}: {exc}") from exc
+    print(f"Combined {len(profiles)} profiles into {output}")
+    return 0
 
 
 def _build_rules(args: argparse.Namespace, config: Config, output: Path) -> Callable[[], None]:
@@ -211,6 +294,8 @@ def _build_fleet(args: argparse.Namespace, config: Config, output: Path) -> Call
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.merge:
+        return _merge_rules(args)
     config = load(args, elastic=False)
     rules_output, fleet_output = _outputs(args, config)
     if rules_output is not None:

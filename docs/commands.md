@@ -1,6 +1,7 @@
 # Commands
 
 - [Common options](#common-options)
+- [`build_profile.py`](#build_profilepy)
 - [`sync.py pull`](#syncpy-pull)
 - [`sync.py push`](#syncpy-push)
 - [`sync.py update` and `sync.py publish`](upstream-updates.md)
@@ -9,14 +10,12 @@
 - [`airgap.py prep` and `airgap.py setup`](air-gapped.md)
 - [Rule cache](#rule-cache)
 
-`build_profile.py` is described in
-[Profiles](profiles.md#building-a-profile-from-kibana).
-
 ## Common options
 
-All commands accept `--config` and use the same config file. The profile,
-rule-directory and cache options below apply to Kibana synchronization and
-validation. Upstream `sync.py update` and `sync.py publish` have their own
+Use `--config` to select the environment settings for a command. The
+rule-directory and cache options apply when a command loads local rules,
+including when a profile merge evaluates `match` entries. Upstream
+`sync.py update` and `sync.py publish` have their own
 [command options](upstream-updates.md#command-options) and use the
 `upstream:` section of that config.
 
@@ -28,6 +27,17 @@ validation. Upstream `sync.py update` and `sync.py publish` have their own
 | `--no-cache` | Parse and validate every rule file again; see [Rule cache](#rule-cache) |
 
 Paths given on the command line are relative to the current directory.
+
+## `build_profile.py`
+
+Run `python build_profile.py` to capture Kibana rule enablement and, when
+configured, Fleet policies. See [building a profile from Kibana](profiles.md#building-a-profile-from-kibana).
+
+Use `--merge PROFILE PROFILE [PROFILE ...] --output PATH` to combine local
+detection rule profiles. The merge prompts when values conflict and offers
+`enabled: true` as the default for enablement conflicts. See
+[merging profiles](profiles.md#merging-profiles) for the options and how
+grouped profiles are evaluated.
 
 ## `sync.py pull`
 

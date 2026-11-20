@@ -99,10 +99,10 @@ Elastic's detection-rules aren't part of the clone. Each config names its
 Elastic version (`upstream.elastic.version`), and every version gets its own
 shallow Git checkout in `external/elastic/detection-rules-<version>`, at the
 commit [`upstream.lock`](../upstream.lock) pins for it. The commands that need
-it (`sync.py pull`, `push` and `publish`, `validate.py`,
-`build_profile.py`) download it themselves when it is missing or at another
-commit than the pin, for example after a `git pull` that moved the pin. The
-checkouts are gitignored; only `upstream.lock` is part of this repository.
+it download it when it is missing or the pin has changed. These include
+`sync.py pull`, `push` and `publish`, `validate.py`, and
+`build_profile.py` when it loads local rule definitions. The checkouts are
+gitignored. The repository tracks the pins in `upstream.lock`.
 
 The scripts load `detection_rules` and its bundled KQL and Kibana packages
 (`lib/kql`, `lib/kibana`) straight from the checkout, but each Elastic version
@@ -148,7 +148,7 @@ described in [Configuration](../README.md#configuration).
 
 ```text
 detection-tooling/
-├── build_profile.py          # capture Kibana's rule states as a profile
+├── build_profile.py          # capture Kibana rule state or merge local rule profiles
 ├── sync.py                   # pull | push | update | publish
 ├── validate.py               # validate.py rules | validate.py telemetry
 ├── airgap.py                 # prepare and install air-gapped bundles

@@ -11,6 +11,7 @@ tuning.
 - [Overriding fields](#overriding-fields)
 - [Using a profile](#using-a-profile)
 - [Building a profile from Kibana](#building-a-profile-from-kibana)
+- [Merging profiles](#merging-profiles)
 
 See [`profiles/example.yml`](../profiles/example.yml) for an annotated
 template.
@@ -229,3 +230,52 @@ The command only reads Kibana. It captures enablement only: query edits,
 exceptions and actions made in Kibana aren't imported. Use
 [`sync.py pull`](commands.md#syncpy-pull) for custom rule content and
 exceptions.
+
+## Merging profiles
+
+```bash
+python build_profile.py --merge profiles/windows.yml profiles/linux.yml \
+  --output profiles/combined.yml
+```
+
+With the installed CLI, run `detection-tooling build-profile` with the same
+arguments. The merge combines two or more detection rule profiles without
+connecting to Kibana. Profiles with only defaults and per-rule overrides can
+be merged using just the input files and the output path.
+
+For profiles with `match` entries, the command evaluates each input's ordered
+matches against the local rule definitions from the config or `--rules-dir`.
+The combined file records those results as per-rule overrides. For rules
+outside those directories, including rules added later, the merged defaults
+and any explicit per-rule assignments apply.
+
+### Resolving conflicts
+
+The merge keeps assignments supplied by one profile and combines additions
+from `tags_append`. If profiles assign different values to the same default
+or rule field, the prompt lists the values and their source files.
+
+- Press **Enter** to choose `enabled: true` in an enablement conflict.
+- Type a number to choose the corresponding value. Use this for other
+  fields or to choose `enabled: false`.
+- Type `a` to choose `enabled: true` for this conflict and the remaining
+  enablement conflicts. Other field conflicts still prompt.
+- Type `q` to cancel. The command writes the output after all conflicts
+  are resolved.
+
+### Merge options
+
+| Option | Effect |
+|---|---|
+| `--merge PROFILE PROFILE [PROFILE ...]` | Two or more input profile paths |
+| `--output PATH` | Required path for the combined YAML file |
+| `--name NAME` | Name in the combined profile. Defaults to the output filename stem. |
+| `--overwrite` | Replace an existing output file after the merge succeeds |
+| `--config PATH` | Environment config for evaluating `match` entries. Defaults to `config.yml` in the workspace. |
+| `--rules-dir PATH` | Use this local rule directory for evaluating `match` entries. Repeat to use several directories in place of the configured directories. |
+| `--no-cache` | Parse and validate local rules again when evaluating `match` entries |
+
+Input paths and `--output` are relative to the current directory. To use the
+combined profile, set `profile` in the environment config or pass
+`--profile profiles/combined.yml` to a command that applies profiles. See
+[using a profile](#using-a-profile).

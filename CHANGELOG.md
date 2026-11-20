@@ -8,6 +8,9 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 
 ### Added
 
+- `build_profile.py --merge` combines local detection rule profiles into one
+  YAML file and prompts on conflicts, with enabled as the default for
+  enablement conflicts. See [Merging profiles](docs/profiles.md#merging-profiles).
 - `sync.py push --create-missing`, or `create_missing: true` in the config,
   creates every local rule that is missing from Kibana. New rules start
   disabled unless the profile enables them, whatever their rule file says.

@@ -33,6 +33,7 @@ library. Each Elastic version your configs use gets its own checkout in
 | Command | What it does | Details |
 |---|---|---|
 | `build_profile.py` | Reads which rules are enabled in Kibana and writes a profile that reproduces it, summarized by tag categories. With `sync_fleet: true`, also captures Fleet's policies in the Fleet profile. | [Profiles](docs/profiles.md#building-a-profile-from-kibana) |
+| `build_profile.py --merge` | Combines two or more detection rule profiles into one YAML file and prompts when values conflict. | [Merging profiles](docs/profiles.md#merging-profiles) |
 | `sync.py push` | Reviews the changes needed to make Kibana match the local rules and profile, then applies them after confirmation. Never deletes rules. | [Commands](docs/commands.md#syncpy-push) |
 | `sync.py pull` | Saves new custom rules from Kibana as local TOML files and reports rules changed there. Never overwrites local files. | [Commands](docs/commands.md#syncpy-pull) |
 | `sync.py update` | Fetches the newest Elastic rules for the config's version and pins them in `upstream.lock`. Add `--publish` to also publish a review branch in a separate rules repository. | [Upstream updates](docs/upstream-updates.md) |
