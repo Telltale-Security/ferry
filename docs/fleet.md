@@ -36,7 +36,8 @@ the Elastic detection-rules library. `sync.py pull` doesn't read Fleet.
 Use `--fleet-profile PATH` to push another Fleet profile for one run; this CLI
 path is relative to the working directory. `--no-fleet` skips Fleet for one
 push even when enabled in config. `--profile` always selects the detection rule
-profile.
+profile. `--no-install-integrations` and `--install-integrations` override
+[`install_integrations`](#integration-packages) for one push.
 
 ## Building and refreshing the profile
 
@@ -94,12 +95,16 @@ failure.
 
 ### Reviewing Fleet changes
 
-The push overview counts the policies push creates and updates in a `Fleet`
-row. After the rule and exception changes, the review lists each policy with
+The push overview counts the policies push creates and updates, and the
+integrations it installs, in a `Fleet` row. After the rule and exception
+changes, the review lists the integrations to install, then each policy with
 every setting push changes, Fleet's value first and then the value push
 writes:
 
 ```text
+Fleet integrations to install (1): Kibana downloads them from its package registry before push writes any Fleet policy.
+  Install integration linux 1.1.0  (for 'Linux metrics')
+
 Fleet policies (1): push merges the Fleet profile into Fleet; local profile values win conflicts.
   Per setting: Fleet's value -> the value push writes. Unrelated policies, inputs and streams stay as they are.
 
@@ -127,11 +132,49 @@ changelogs, so treat `changelogs/` like your Fleet profiles.
 
 ## Dependencies and shared settings
 
-The destination must already have the integration versions used by the profile
-installed. Push checks packages and policy references before applying changes.
-It does not install or upgrade integrations. In an air-gapped stack, populate
-the package registry or install the packages before pushing a Fleet profile;
-the tooling's Python wheel bundle does not contain Elastic integration assets.
+### Integration packages
+
+Each integration policy push creates or updates needs the profile's version of
+its package installed in the destination. When Fleet doesn't have the package
+at all, push installs that exact version, which suits a new environment.
+Installs are part of the plan like any other change: the review and the
+changelog list them, and push makes them only after you confirm, or with
+`--force`. They happen before any Fleet policy is written. When an install
+fails, or Fleet hasn't finished it, push stops before writing policies.
+
+Installing a large package can outlast Kibana's request timeout (two minutes
+by default) while Fleet goes on installing. Push then asks Fleet how the
+install went for up to five more minutes, and only continues once Fleet
+reports the package installed twice in a row, as Fleet rolls back an install
+whose last steps fail. Kibana's log has the reason for a failed install.
+Fleet in Kibana 9.5 also writes a package's documentation to the AI
+knowledge base, which needs the ELSER model; on a stack whose machine
+learning nodes can't run it, that step times out and Fleet rolls the install
+back.
+
+Kibana downloads each package from its package registry, which must offer that
+version for the Kibana version. In an air-gapped stack, point Kibana at a
+local package registry or install the packages yourself first; the tooling's
+Python wheel bundle does not contain Elastic integration assets.
+
+Push never upgrades, downgrades or repairs a package that is installed: Fleet
+installs one version of a package, and changing it affects every policy that
+uses it. When another version is installed, or a previous install didn't
+finish, push stops and lists the packages; change them in Kibana's
+Integrations page, or rebuild the Fleet profile from policies on the installed
+version. A profile whose policies need two versions of one package can't be
+pushed either. Policies push leaves unchanged need nothing installed.
+
+To have push stop instead of installing, set `install_integrations: false` in
+the config, or use `--no-install-integrations` for one push:
+
+```yaml
+install_integrations: false  # default: true
+```
+
+Push then lists the packages that are missing.
+
+### Shared settings
 
 Referenced outputs, Fleet Server hosts and agent download sources must already
 exist in the destination. Fleet policy sync does not change those shared
@@ -144,7 +187,8 @@ optional: without one, use the interactive browser login described in
 [Authentication](authentication.md). A proxy login redirect also activates
 browser authentication when a key is configured. Building the profile needs
 Fleet read privileges in that space; push needs Fleet policy write privileges
-and permission to read referenced settings and installed integrations. An
+and permission to read referenced settings and installed integrations.
+Installing an integration also needs Integrations write privileges (`All`). An
 authentication or permission failure is reported directly.
 
 Integration variables may contain plaintext credentials. Treat local profiles

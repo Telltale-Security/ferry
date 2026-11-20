@@ -172,6 +172,15 @@ def _add_fleet_arguments(parser: argparse.ArgumentParser) -> None:
         "--fleet-profile", metavar="PATH",
         help="Fleet policy profile for this run (requires sync_fleet: true in the config)",
     )
+    parser.add_argument(
+        "--install-integrations", dest="install_integrations", action="store_true", default=None,
+        help="install the integrations the Fleet policies need that Fleet doesn't have; the review lists them "
+             "first (default: the config's install_integrations, true)",
+    )
+    parser.add_argument(
+        "--no-install-integrations", dest="install_integrations", action="store_false",
+        help="stop instead of installing missing integrations this run (overrides install_integrations)",
+    )
 
 
 def _fleet_enabled(config: Config, args: argparse.Namespace) -> bool:
@@ -181,6 +190,11 @@ def _fleet_enabled(config: Config, args: argparse.Namespace) -> bool:
 def _create_missing(config: Config, args: argparse.Namespace) -> bool:
     value = getattr(args, "create_missing", None)
     return config.create_missing if value is None else value
+
+
+def _install_integrations(config: Config, args: argparse.Namespace) -> bool:
+    value = getattr(args, "install_integrations", None)
+    return config.install_integrations if value is None else value
 
 
 def _fleet_profile(config: Config, args: argparse.Namespace) -> Path:
@@ -493,7 +507,7 @@ def print_plan(
             exception_sync.summary(exception_plan),
         ))
     if plan.fleet is not None:
-        rows.append(("Fleet", len(plan.fleet.changes), plan.fleet.summary()))
+        rows.append(("Fleet", len(plan.fleet.changes) + len(plan.fleet.installs), plan.fleet.summary()))
 
     scope = "every local rule" if push_all else "the rules the profile enables (--all pushes every rule)"
     print(f"Pushing {scope}")
@@ -519,7 +533,14 @@ def print_plan(
         ))
         for line in exception_sync.describe_plan(exception_plan, verbose=verbose):
             print(line)
-    if plan.fleet is not None and not plan.fleet.is_empty:
+    if plan.fleet is not None and plan.fleet.installs:
+        print("\n" + paint(
+            f"Fleet integrations to install ({len(plan.fleet.installs)}): Kibana downloads them from its package "
+            "registry before push writes any Fleet policy.", CYAN, color,
+        ))
+        for line in plan.fleet.describe_installs(color=color):
+            print(line)
+    if plan.fleet is not None and plan.fleet.changes:
         print("\n" + paint(
             f"Fleet policies ({len(plan.fleet.changes)}): push merges the Fleet profile into Fleet; "
             "local profile values win conflicts.", CYAN, color,
@@ -709,7 +730,8 @@ def push(config: Config, args: argparse.Namespace) -> int:
         profile_data = fleet_sync.load_profile(plan.fleet_profile)
         plan.fleet_client = fleet_client(config)
         print(f"Reading Fleet policies in {target} ...")
-        plan.fleet = fleet_sync.plan_push(plan.fleet_client, profile_data)
+        plan.fleet = fleet_sync.plan_push(plan.fleet_client, profile_data,
+                                          install_missing=_install_integrations(config, args))
     print()
     interactive = is_interactive()
     paged = interactive and not args.force and not plan.is_empty

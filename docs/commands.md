@@ -83,8 +83,6 @@ Fleet profile; see [Fleet policies](fleet.md#building-and-refreshing-the-profile
 | `--yes` | Add every new rule without asking |
 | `--no-exceptions` | Don't pull exception lists this run |
 | `--exceptions-directory PATH` | Use another exception directory this run |
-| `--no-fleet` | Skip Fleet sync this run |
-| `--fleet-profile PATH` | Use another Fleet profile this run; requires `sync_fleet: true` |
 
 ## `sync.py push`
 
@@ -116,6 +114,8 @@ python sync.py push --dry-run --verbose --diff > preview.txt
 | `--no-recreate-exceptions` | Skip them this run, overriding `recreate_exceptions: true` |
 | `--no-fleet` | Skip Fleet sync this run |
 | `--fleet-profile PATH` | Use another Fleet profile this run; requires `sync_fleet: true` |
+| `--no-install-integrations` | Stop instead of installing the integrations Fleet policies need that the destination lacks, overriding `install_integrations: true` |
+| `--install-integrations` | Install them this run, overriding `install_integrations: false` |
 
 `--config`, `--profile`, `--rules-dir` and `--no-cache` also apply. The optional
 `elastic` positional argument is accepted for compatibility with existing
@@ -177,7 +177,7 @@ Pushing the rules the profile enables (--all pushes every rule)
 | Not pushed | Rules the profile disables that aren't in Kibana (`--all` or `--create-missing` creates them disabled) |
 | Untouched | Kibana rules that aren't in the rule directories |
 | Exceptions | Exception list changes; see [Exceptions](exceptions.md) |
-| Fleet | Agent and integration policies push creates or updates, with `sync_fleet: true`; the review lists every changed setting. See [Reviewing Fleet changes](fleet.md#reviewing-fleet-changes) |
+| Fleet | Agent and integration policies push creates or updates, and integrations it installs, with `sync_fleet: true`; the review lists every install and changed setting. See [Reviewing Fleet changes](fleet.md#reviewing-fleet-changes) |
 
 Each section then lists its rules. The viewer includes every rule and full
 field diffs. Printed previews show the first 20 rules per section;

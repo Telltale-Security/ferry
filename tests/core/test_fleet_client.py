@@ -166,6 +166,29 @@ class FleetReadTests(unittest.TestCase):
         FleetClient(connection(), session=session).installed_packages()
         self.assertEqual(session.calls[1][2]["params"]["searchAfter"], '["auditd"]')
 
+    def test_package_install_is_one_unforced_space_scoped_post_with_a_long_timeout(self):
+        session = Session(Response({"items": [], "_meta": {"install_source": "registry"}}))
+        FleetClient(connection(kibana_space="blue team"), session=session).install_package("linux", "1.1.0")
+        [(method, url, options)] = session.calls
+        self.assertEqual((method, url), ("POST", "https://kibana.test/base/s/blue%20team/api/fleet/epm/packages/linux/1.1.0"))
+        self.assertEqual(options["json"], {"force": False})
+        self.assertEqual(options["timeout"], module.INSTALL_TIMEOUT)
+
+        denied = Session(Response({}, status=403))
+        with self.assertRaisesRegex(PermissionDenied, "Integrations write access"):
+            FleetClient(connection(), session=denied).install_package("linux", "1.1.0")
+
+    def test_package_status_reads_the_install_state_of_that_version(self):
+        cases = (({"item": {"version": "1.1.0", "status": "installing"}}, "installing"),
+                 ({"item": {"version": "1.1.0", "status": "installed",
+                            "installationInfo": {"version": "1.1.0", "install_status": "installed"}}}, "installed"),
+                 ({"item": {"version": "1.2.0", "status": "installed",
+                            "installationInfo": {"version": "1.2.0", "install_status": "installed"}}}, "not_installed"))
+        for body, expected in cases:
+            session = Session(Response(body))
+            self.assertEqual(FleetClient(connection(), session=session).package_status("linux", "1.1.0"), expected)
+            self.assertEqual(session.calls[0][:2], ("GET", "https://kibana.test/base/s/default/api/fleet/epm/packages/linux/1.1.0"))
+
     def test_installed_packages_reject_partial_or_ambiguous_lists(self):
         one = {"name": "system", "version": "2.0.0"}
         two = {"name": "windows", "version": "3.0.0"}

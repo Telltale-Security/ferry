@@ -15,6 +15,14 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 - The push review shows every Fleet policy setting push changes, with Fleet's
   value and the value push writes, and the overview counts Fleet changes.
   Settings that may hold credentials only say that they change.
+- Push installs the integration packages its Fleet policies need when the
+  destination doesn't have them, at the profile's versions. The review and
+  the changelog list each install, and push makes them after confirmation,
+  before writing any Fleet policy. It never upgrades or downgrades an
+  installed package. `install_integrations: false` in the config, or
+  `--no-install-integrations`, makes push stop instead, as before. When
+  Kibana ends a long install request, push waits for Fleet to finish or roll
+  back the install.
 - Exception files can be pushed to several installations. Each Kibana space
   keeps its own sync state in `state/exceptions/<Kibana host>/<space>.yml`,
   so push creates the lists and items a new installation lacks, and pushing
@@ -42,6 +50,9 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 - `build_profile.py` disables local rules that are absent from Kibana by
   default; `--keep-missing` restores the previous behavior.
   `build_profile_from_states` now defaults to `disable_missing=True`.
+- When integrations push can't use are installed in the destination, or
+  missing with installs turned off, push lists all of them in one error, along
+  with the version that is installed, if any.
 - Exception files no longer hold Kibana's timestamps and authors, and their
   comments keep only the text. Files written by earlier versions keep
   working: their timestamps count as the sync state of the space whose

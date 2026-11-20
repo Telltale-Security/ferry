@@ -4,7 +4,7 @@ import contextlib
 import io
 import tempfile
 import unittest
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,6 +18,7 @@ from detection_tooling.workspace import Workspace
 @dataclass
 class FleetPlan:
     is_empty: bool = False
+    installs: list = field(default_factory=list)
 
     @property
     def changes(self):
@@ -28,6 +29,9 @@ class FleetPlan:
 
     def describe(self, *, full=False, color=False):
         return ["Create agent policy: Test Linux; fields: namespace"]
+
+    def describe_installs(self, *, color=False):
+        return [f"  Install integration {item}" for item in self.installs]
 
 
 class FleetSyncTests(unittest.TestCase):
@@ -89,6 +93,42 @@ class FleetSyncTests(unittest.TestCase):
         unchanged = self.review(sync.PushPlan(fleet=fleet.FleetPlan(unchanged=3)), verbose=False)
         self.assertIn("  Fleet          0  agent and integration policies (0 new, 0 updated; 3 unchanged)", unchanged)
         self.assertNotIn("Fleet policies (", unchanged)
+
+    def test_review_and_changelog_list_installs_before_policies(self):
+        from detection_tooling import fleet
+
+        change = fleet.FleetChange("package_policies", "create", "pkg-1", "pkg-1", {"name": "Linux metrics"}, None)
+        plan = sync.PushPlan(fleet=fleet.FleetPlan(
+            changes=[change], installs=[fleet.PackageInstall("linux", "1.1.0", ("Linux metrics",))]))
+        text = self.review(plan, verbose=True)
+        self.assertIn("  Fleet          2  agent and integration policies (1 new, 0 updated; 0 unchanged); "
+                      "1 integration(s) to install", text)
+        self.assertIn("Fleet integrations to install (1)", text)
+        self.assertLess(text.index("  Install integration linux 1.1.0  (for 'Linux metrics')"),
+                        text.index("Fleet policies (1)"))
+
+        self.plan.installs = ["linux 1.1.0"]
+
+        def apply(client, plan):
+            log = next(self.config.workspace.changelogs.glob("push-*.log")).read_text()
+            self.assertIn("Fleet integrations to install (1)", log)
+            self.assertIn("Install integration linux 1.1.0", log)
+            return True
+
+        self.applier.side_effect = apply
+        self.assertEqual(self.push("--force"), 0)
+        self.applier.assert_called_once()
+
+    def test_installing_integrations_follows_config_and_flags(self):
+        cases = (((), self.config, True),
+                 (("--no-install-integrations",), self.config, False),
+                 ((), replace(self.config, install_integrations=False), False),
+                 (("--install-integrations",), replace(self.config, install_integrations=False), True))
+        for arguments, config, expected in cases:
+            self.planner.reset_mock()
+            with self.subTest(arguments=arguments, configured=config.install_integrations):
+                self.assertEqual(self.push("--dry-run", *arguments, config=config), 0)
+                self.assertIs(self.planner.call_args.kwargs["install_missing"], expected)
 
     def test_default_disabled_empty_rule_push_makes_no_fleet_requests(self):
         self.rule_loader.side_effect = None

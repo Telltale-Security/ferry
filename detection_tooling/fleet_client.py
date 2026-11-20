@@ -1,9 +1,10 @@
 """Small, space-aware Fleet policy API client.
 
-Only explicit policy creates and updates write to Kibana. Listing installed
-packages reads Fleet's local installation records and never queries the package
-registry. Response validation rejects incomplete snapshots before callers plan
-policy changes.
+Only explicit policy creates and updates, and package installs, write to
+Kibana. Listing installed packages reads Fleet's local installation records and
+never queries the package registry; installing one has Kibana download it from
+its registry. Response validation rejects incomplete snapshots before callers
+plan policy changes.
 """
 
 from __future__ import annotations
@@ -22,6 +23,9 @@ if TYPE_CHECKING:
     from .config import Config
 
 PAGE_SIZE = 1000
+# Installing a package also installs its index templates, pipelines,
+# dashboards and documentation, which can take Kibana minutes.
+INSTALL_TIMEOUT = 300.0
 
 
 class FleetClient(KibanaClient):
@@ -167,6 +171,28 @@ class FleetClient(KibanaClient):
             if key in seen_cursors:
                 raise IncompleteResponse("Fleet repeated the installed package pagination cursor")
             seen_cursors.add(key)
+
+    def install_package(self, name: str, version: str) -> None:
+        """Install one exact package version from Kibana's package registry.
+
+        Never forced: Fleet refuses to reinstall or downgrade a package this way.
+        """
+        path = self.fleet_path + "/epm/packages/" + self._identity(name) + "/" + self._identity(version)
+        self._request("POST", path, privilege=self._privilege(write=True), json={"force": False},
+                      timeout=max(self.connection.timeout, INSTALL_TIMEOUT))
+
+    def package_status(self, name: str, version: str) -> str | None:
+        """Fleet's install status of one package version, such as installing or installed."""
+        path = self.fleet_path + "/epm/packages/" + self._identity(name) + "/" + self._identity(version)
+        body = self._request("GET", path, privilege=self._privilege())
+        item = body.get("item")
+        if not isinstance(item, dict):
+            raise IncompleteResponse("Fleet returned a package without its details")
+        info = item.get("installationInfo") if isinstance(item.get("installationInfo"), dict) else {}
+        if item.get("version") not in (None, version) and info.get("version") not in (None, version):
+            return "not_installed"  # another version
+        status = info.get("install_status") or item.get("status")
+        return status if isinstance(status, str) else None
 
     @staticmethod
     def _identity(value: str) -> str:

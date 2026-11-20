@@ -46,7 +46,7 @@ TOP_LEVEL_KEYS = (
     "rule_dirs", "pull_directory", "profile", "cloud_id", "api_key_env", "ignore_ssl_errors",
     "preserve_exceptions", "sync_exceptions", "pull_exceptions", "push_exceptions", "exceptions_directory",
     "recreate_exceptions",
-    "sync_fleet", "fleet_profile", "create_missing",
+    "sync_fleet", "fleet_profile", "install_integrations", "create_missing",
     *SECTIONS,
 )
 
@@ -129,6 +129,8 @@ class Config:
     recreate_exceptions: bool = False
     sync_fleet: bool = False
     fleet_profile: Path | None = None  # None: fleet-profiles/<Kibana host>/<space>.yml
+    # Push installs integration packages its Fleet policies need that the destination lacks.
+    install_integrations: bool = True
     # Push creates every local rule missing from Kibana, enabled only where the profile says so.
     create_missing: bool = False
     browser: BrowserConfig = field(default_factory=BrowserConfig)
@@ -379,6 +381,7 @@ def load_config(
     recreate_exceptions = boolean("recreate_exceptions", False)
     sync_fleet = boolean("sync_fleet", False)
     fleet_profile = _string(data, "fleet_profile", where)
+    install_integrations = boolean("install_integrations", True)
     create_missing = boolean("create_missing", False)
 
     enabled_only = telemetry.get("enabled_only", False)
@@ -408,6 +411,7 @@ def load_config(
         recreate_exceptions=recreate_exceptions,
         sync_fleet=sync_fleet,
         fleet_profile=_resolve(fleet_profile, base) if fleet_profile else None,
+        install_integrations=install_integrations,
         create_missing=create_missing,
         browser=BrowserConfig(
             executable=_resolve(browser_executable, base) if browser_executable else None,

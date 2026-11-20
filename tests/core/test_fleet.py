@@ -8,11 +8,13 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import yaml
 
 from detection_tooling import ToolError
 from detection_tooling import fleet
+from detection_tooling.connection import ConnectionFailed
 from detection_tooling.workspace import Workspace
 
 
@@ -43,6 +45,20 @@ class FakeFleet:
         self.installed = {"system": {"version": "2.6.0"}}
         self.globals = {"outputs": {"default-output": {}}, "fleet_server_hosts": {"default-host": {}}, "download_sources": {}}
         self.writes = []
+        self.install_result = None  # what install_package leaves installed; None: the requested version
+        self.statuses = []  # package_status answers after a failed install request
+
+    def install_package(self, name, version):
+        self.writes.append(("install", name, version))
+        if isinstance(self.install_result, Exception):
+            raise self.install_result
+        self.installed[name] = self.install_result or {"version": version}
+
+    def package_status(self, name, version):
+        status = self.statuses.pop(0) if self.statuses else "not_installed"
+        if status == "installed":
+            self.installed[name] = {"version": version}
+        return status
 
     def agent_policies(self):
         return copy.deepcopy(self.agents)
@@ -385,12 +401,145 @@ class FleetTests(unittest.TestCase):
             fleet.plan_push(client, profile([agent()], [integration()]))
         self.assertEqual(client.writes, [])
 
+    def test_missing_packages_are_reported_together_with_what_is_installed(self):
+        linux = integration("pkg-2", "Linux metrics", package={"name": "linux", "version": "1.1.0"})
+        client = FakeFleet()
+        client.installed = {"system": {"version": "2.7.0"}}
+        with self.assertRaises(ToolError) as raised:
+            fleet.plan_push(client, profile([agent()], [integration(), linux]))
+        message = str(raised.exception)
+        self.assertIn("linux 1.1.0 (not installed); system 2.6.0 (2.7.0 is installed)", message)
+        self.assertIn("never upgrades, downgrades or repairs", message)
+        self.assertIn("install_integrations: true", message)
+        self.assertEqual(client.writes, [])
+
+    def linux_profile(self):
+        linux = integration("pkg-2", "Linux metrics", package={"name": "linux", "version": "1.1.0"})
+        return profile([agent()], [integration(), linux])
+
+    def test_missing_packages_can_be_planned_as_installs(self):
+        client = FakeFleet()
+        client.installed = {"system": {"version": "2.6.0"}}
+        plan = fleet.plan_push(client, self.linux_profile(), install_missing=True)
+        self.assertEqual(plan.installs, [fleet.PackageInstall("linux", "1.1.0", ("Linux metrics",))])
+        self.assertIn("1 integration(s) to install", plan.summary())
+        self.assertEqual(plan.describe_installs(), ["  Install integration linux 1.1.0  (for 'Linux metrics')"])
+        self.assertEqual(client.writes, [])
+        self.assertTrue(fleet.plan_push(FakeFleet([agent()], [integration()]), profile(packages=[integration()]),
+                                        install_missing=True).is_empty)
+
+    def test_install_off_names_the_setting_that_allows_it(self):
+        client = FakeFleet()
+        with self.assertRaisesRegex(ToolError, "install_integrations: true"):
+            fleet.plan_push(client, self.linux_profile())
+
+    def test_installs_never_upgrade_downgrade_or_repair(self):
+        for metadata in ({"version": "2.7.0"}, {"version": "2.0.0"}, {"version": "2.6.0", "status": "installing"}):
+            client = FakeFleet()
+            client.installed = {"system": metadata}
+            with self.subTest(metadata=metadata), self.assertRaises(ToolError) as raised:
+                fleet.plan_push(client, self.linux_profile(), install_missing=True)
+            message = str(raised.exception)
+            self.assertIn("system 2.6.0", message)
+            self.assertNotIn("linux", message)  # installable, so not a problem
+            self.assertIn("never upgrades, downgrades or repairs", message)
+            self.assertNotIn("install_integrations", message)
+
+    def test_one_package_at_two_missing_versions_cannot_be_installed(self):
+        old = integration("pkg-2", "Old linux", package={"name": "linux", "version": "1.0.0"})
+        new = integration("pkg-3", "New linux", package={"name": "linux", "version": "1.1.0"})
+        with self.assertRaisesRegex(ToolError, "several versions of one package: linux 1.0.0, linux 1.1.0"):
+            fleet.plan_push(FakeFleet(), profile([agent()], [old, new]), install_missing=True)
+
+    def test_apply_installs_and_verifies_before_any_policy_write(self):
+        client = FakeFleet()
+        plan = fleet.plan_push(client, self.linux_profile(), install_missing=True)
+        output = io.StringIO()
+        with redirect_stdout(output):
+            self.assertTrue(fleet.apply_plan(client, plan))
+        self.assertEqual(client.writes[0], ("install", "linux", "1.1.0"))
+        self.assertEqual([write[:2] for write in client.writes[1:]],
+                         [("create", "agent"), ("create", "package"), ("create", "package")])
+        self.assertIn("Fleet installed integration linux 1.1.0", output.getvalue())
+
+    def test_install_that_outlives_the_request_is_waited_for(self):
+        client = FakeFleet()
+        plan = fleet.plan_push(client, self.linux_profile(), install_missing=True)
+        client.install_result = ConnectionFailed("could not connect to Kibana (ConnectionError)")
+        client.statuses = [None, "installing", "installed", "installed"]  # None: Kibana too busy to answer
+        with patch.object(fleet, "INSTALL_POLL", 0), redirect_stdout(io.StringIO()):
+            self.assertTrue(fleet.apply_plan(client, plan))
+        self.assertEqual([write[0] for write in client.writes], ["install", "create", "create", "create"])
+
+    def test_a_rolled_back_install_is_not_mistaken_for_a_finished_one(self):
+        client = FakeFleet()
+        plan = fleet.plan_push(client, self.linux_profile(), install_missing=True)
+        client.install_result = ConnectionFailed("could not connect to Kibana (ConnectionError)")
+        client.statuses = ["installing", "installed", "not_installed"]  # Fleet's last install step failed
+        with patch.object(fleet, "INSTALL_POLL", 0), redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(ToolError, "Fleet reports it as not_installed"):
+            fleet.apply_plan(client, plan)
+        self.assertEqual([write[0] for write in client.writes], ["install"])
+
+    def test_a_busy_kibana_is_asked_again_before_policies_are_written(self):
+        client = FakeFleet()
+        plan = fleet.plan_push(client, self.linux_profile(), install_missing=True)
+        answers = iter([client.installed_packages(), ConnectionFailed("ReadTimeout")])
+        original = client.installed_packages
+
+        def installed_packages():
+            answer = next(answers, None)
+            if isinstance(answer, Exception):
+                raise answer
+            return original()
+
+        client.installed_packages = installed_packages
+        with patch.object(fleet, "INSTALL_POLL", 0), redirect_stdout(io.StringIO()):
+            self.assertTrue(fleet.apply_plan(client, plan))
+        self.assertEqual([write[0] for write in client.writes], ["install", "create", "create", "create"])
+
+    def test_an_install_fleet_never_reports_on_stops_after_the_wait(self):
+        client = FakeFleet()
+        plan = fleet.plan_push(client, self.linux_profile(), install_missing=True)
+        client.install_result = ConnectionFailed("could not connect to Kibana (ConnectionError)")
+        client.statuses = [None] * 5
+        with patch.object(fleet, "INSTALL_WAIT", 0), redirect_stdout(io.StringIO()), \
+                self.assertRaisesRegex(ToolError, "Fleet didn't say whether it is installed"):
+            fleet.apply_plan(client, plan)
+        self.assertEqual([write[0] for write in client.writes], ["install"])
+
+    def test_failed_or_unfinished_install_writes_no_policies(self):
+        for result, message in ((ConnectionFailed("Kibana request failed (HTTP 500)"), "reports it as not_installed"),
+                                ({"version": "1.1.0", "status": "installing"}, "not fully installed")):
+            client = FakeFleet()
+            plan = fleet.plan_push(client, self.linux_profile(), install_missing=True)
+            client.install_result = result
+            with self.subTest(result=result), redirect_stdout(io.StringIO()), \
+                    self.assertRaisesRegex(ToolError, message) as raised:
+                fleet.apply_plan(client, plan)
+            self.assertIn("no fleet policies were written", str(raised.exception).lower())
+            self.assertEqual([write[0] for write in client.writes], ["install"])
+
+    def test_reviewed_install_made_meanwhile_is_skipped_but_another_version_is_a_conflict(self):
+        client = FakeFleet()
+        plan = fleet.plan_push(client, self.linux_profile(), install_missing=True)
+        client.installed["linux"] = {"version": "1.1.0"}
+        self.apply(client, plan)
+        self.assertNotIn("install", [write[0] for write in client.writes])
+
+        client = FakeFleet()
+        plan = fleet.plan_push(client, self.linux_profile(), install_missing=True)
+        client.installed["linux"] = {"version": "1.2.0"}
+        with self.assertRaisesRegex(ToolError, "changed since review"):
+            fleet.apply_plan(client, plan)
+        self.assertEqual(client.writes, [])
+
     def test_failed_or_installing_package_is_not_a_satisfied_dependency(self):
         client = FakeFleet([agent()])
         for metadata in ({"version": "2.6.0", "status": "installing"},
                          {"version": "2.6.0", "installationInfo": {"install_status": "failed"}}):
             client.installed = {"system": metadata}
-            with self.assertRaisesRegex(ToolError, "already be installed"):
+            with self.assertRaisesRegex(ToolError, r"system 2\.6\.0 \(not fully installed\)"):
                 fleet.plan_push(client, profile(packages=[integration()]))
         self.assertEqual(client.writes, [])
 

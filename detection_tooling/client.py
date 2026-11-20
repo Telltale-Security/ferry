@@ -88,7 +88,8 @@ class _ReadClient:
             with self._verification() as verify:
                 response = request(
                     method, self.endpoint + path, headers=headers,
-                    timeout=self.connection.timeout, verify=verify, allow_redirects=False, **kwargs,
+                    timeout=kwargs.pop("timeout", self.connection.timeout), verify=verify,
+                    allow_redirects=False, **kwargs,
                 )
             status = response.status_code
             if status == 401:

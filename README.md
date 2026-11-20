@@ -74,6 +74,7 @@ The config file holds:
 | `preserve_exceptions`, `sync_exceptions`, `exceptions_directory`, `recreate_exceptions` | Exception handling; see [Exceptions](docs/exceptions.md#settings) |
 | `create_missing` | Let push create every rule that is missing from Kibana, disabled unless the profile enables it; see [Which rules are pushed](docs/commands.md#which-rules-are-pushed) |
 | `sync_fleet`, `fleet_profile` | Fleet policy sync, disabled by default, with a separate profile under `fleet-profiles/`; see [Fleet policies](docs/fleet.md) |
+| `install_integrations` | Let push install the integration packages that its Fleet policies need and the destination lacks, after listing them in the review (default: `true`); see [Integration packages](docs/fleet.md#integration-packages) |
 | `telemetry` | Defaults for `validate.py telemetry` |
 | `upstream.elastic` | Your Elastic Stack `version`, which selects the Elastic rules and library this config uses, and the `repository` to download them from, such as an internal mirror; see [Choosing the Elastic version](docs/upstream-updates.md#choosing-the-elastic-version) |
 | `upstream.publish` | The rules repository, branch and directories that `--publish` writes to, and `token_env`, the variable holding a Git token for an HTTPS repository; see [Authenticating](docs/upstream-updates.md#authenticating-to-the-rules-repository) |

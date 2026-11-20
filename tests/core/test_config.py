@@ -183,6 +183,11 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(load_config(str(self.write("{}\n"))).recreate_exceptions)
         self.assertTrue(load_config(str(self.write("recreate_exceptions: true\n"))).recreate_exceptions)
 
+    def test_installing_integrations_is_on_unless_turned_off(self) -> None:
+        self.assertTrue(load_config().install_integrations)
+        self.assertTrue(load_config(str(self.write("{}\n"))).install_integrations)
+        self.assertFalse(load_config(str(self.write("install_integrations: false\n"))).install_integrations)
+
     def test_rejects_invalid_configs(self) -> None:
         cases = [
             ("rules: {}\n", "unknown config key"),
@@ -205,6 +210,7 @@ class ConfigTests(unittest.TestCase):
             ("fleet_profile: []\n", "fleet_profile must be a non-empty string"),
             ('create_missing: "true"\n', "create_missing must be true or false"),
             ("create_missing: null\n", "create_missing must be true or false"),
+            ('install_integrations: "no"\n', "install_integrations must be true or false"),
             ("recreate_exceptions: null\n", "recreate_exceptions must be true or false"),
             ("telemetry:\n  fallback_index_patterns: logs-*\n", "fallback_index_patterns must be a list"),
             ("telemetry:\n  workers: 0\n", "workers must be an integer >= 1"),

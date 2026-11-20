@@ -684,21 +684,44 @@ def _secret_change(change: SettingChange) -> str:
     return "(secret value changed; not shown)"
 
 
+@dataclass(frozen=True)
+class PackageInstall:
+    """An integration package the destination lacks, installed before the policies that use it."""
+    name: str
+    version: str
+    policies: tuple[str, ...] = ()
+
+
 @dataclass
 class FleetPlan:
     changes: list[FleetChange] = field(default_factory=list)
     agent_ids: dict[str, str] = field(default_factory=dict)
     unchanged: int = 0
+    installs: list[PackageInstall] = field(default_factory=list)
 
     @property
     def is_empty(self) -> bool:
-        return not self.changes
+        return not self.changes and not self.installs
 
     def summary(self) -> str:
         """One line for the push overview."""
         created = sum(change.action == "create" for change in self.changes)
         updated = len(self.changes) - created
-        return f"agent and integration policies ({created} new, {updated} updated; {self.unchanged} unchanged)"
+        text = f"agent and integration policies ({created} new, {updated} updated; {self.unchanged} unchanged)"
+        if self.installs:
+            text += f"; {len(self.installs)} integration(s) to install"
+        return text
+
+    def describe_installs(self, *, color: bool = False) -> list[str]:
+        """One line per integration package push installs."""
+        from .review import GREEN, paint
+
+        lines = []
+        for item in self.installs:
+            used_by = ", ".join(repr(name) for name in item.policies)
+            lines.append(paint(f"  Install integration {item.name} {item.version}"
+                               + (f"  (for {used_by})" if used_by else ""), GREEN, color))
+        return lines
 
     def describe(self, *, full: bool = False, color: bool = False) -> list[str]:
         """Every planned policy change with the settings it changes.
@@ -761,6 +784,27 @@ def _version(installed: Any) -> str | None:
     return None
 
 
+def _installed_state(installed: Any) -> str:
+    """What the destination has of a package, for the missing-package error."""
+    if installed is None:
+        return "not installed"
+    version = _version(installed)
+    return f"{version} is installed" if version else "not fully installed"
+
+
+def _missing_packages_error(missing: dict[tuple[str, str], str], *, install_missing: bool) -> ToolError:
+    listed = "; ".join(f"{name} {version} ({state})" for (name, version), state in sorted(missing.items()))
+    message = (f"Fleet integrations must already be installed in the destination at the profile's versions: "
+               f"{listed}.")
+    if any(state != "not installed" for state in missing.values()):
+        message += (" Push never upgrades, downgrades or repairs an installed integration; change it from "
+                    "Kibana's Integrations page, or rebuild the Fleet profile from policies on that version.")
+    if not install_missing and "not installed" in missing.values():
+        message += (" Install the missing ones from Kibana's Integrations page, or set install_integrations: "
+                    "true in the config to have push install them.")
+    return ToolError(message + " Then push again")
+
+
 def _preflight_references(client: Any, changes: list[FleetChange]) -> None:
     groups = {
         "outputs": ("data_output_id", "monitoring_output_id", "output_id"),
@@ -785,8 +829,13 @@ def _preflight_references(client: Any, changes: list[FleetChange]) -> None:
                 raise ToolError(f"Fleet profile references missing {method.replace('_', ' ')}: " + ", ".join(sorted(missing)))
 
 
-def plan_push(client: Any, profile: dict[str, Any] | Path) -> FleetPlan:
-    """Resolve identities and dependencies before allowing any policy writes."""
+def plan_push(client: Any, profile: dict[str, Any] | Path, *, install_missing: bool = False) -> FleetPlan:
+    """Resolve identities and dependencies before allowing any policy writes.
+
+    A changed integration policy needs its package version installed in the
+    destination. With ``install_missing``, a package that is not installed at
+    all becomes a planned install; any other version mismatch is an error.
+    """
     local = load_profile(profile) if isinstance(profile, (Path, str)) else _validate(profile)
     remote_agents = client.agent_policies()
     remote_packages = client.package_policies()
@@ -833,6 +882,8 @@ def plan_push(client: Any, profile: dict[str, Any] | Path) -> FleetPlan:
         add("agent_policies", policy, existing, desired)
 
     installed = client.installed_packages() if local["package_policies"] else {}
+    missing: dict[tuple[str, str], str] = {}
+    needed_by: dict[tuple[str, str], list[str]] = {}
     for policy in local["package_policies"]:
         desired = _editable(policy, "package_policies")
         mapped = []
@@ -865,9 +916,83 @@ def plan_push(client: Any, profile: dict[str, Any] | Path) -> FleetPlan:
         add("package_policies", policy, existing, desired)
         package = desired["package"]
         if len(plan.changes) != previous_count and _version(installed.get(package["name"])) != package["version"]:
-            raise ToolError(f"Fleet integration {package['name']!r} version {package['version']!r} must already be installed in the destination")
+            key = (package["name"], package["version"])
+            missing[key] = _installed_state(installed.get(package["name"]))
+            needed_by.setdefault(key, []).append(policy["name"])
+    blocking = {key: state for key, state in missing.items() if not install_missing or state != "not installed"}
+    if blocking:
+        # Every problem at once, not one per push attempt.
+        raise _missing_packages_error(blocking, install_missing=install_missing)
+    if len({name for name, _ in missing}) != len(missing):
+        versions = ", ".join(f"{name} {version}" for name, version in sorted(missing))
+        raise ToolError(f"the Fleet profile's integration policies need several versions of one package: {versions}; "
+                        "Fleet installs one version per package")
+    plan.installs = [PackageInstall(name, version, tuple(needed_by[(name, version)]))
+                     for name, version in sorted(missing)]
     _preflight_references(client, plan.changes)
     return plan
+
+
+# How long push waits for Fleet to finish an install after the request failed:
+# Kibana ends requests after two minutes by default (server.socketTimeout)
+# while Fleet goes on installing, and is often too busy to answer meanwhile.
+INSTALL_WAIT = 300.0
+INSTALL_POLL = 10.0
+
+
+def _install(client: Any, item: PackageInstall) -> None:
+    """Install one package, waiting for Fleet when Kibana ends the request early."""
+    import time
+
+    try:
+        client.install_package(item.name, item.version)
+        return
+    except ToolError as exc:
+        error = exc
+    print(f"  The install request failed ({error}); asking Fleet how the install went ...", flush=True)
+    deadline = time.monotonic() + INSTALL_WAIT
+    status = None
+    confirmed = 0
+    while True:
+        try:
+            status = client.package_status(item.name, item.version)
+        except ToolError:
+            status = None  # Kibana is busy; ask again
+        if status == "installed":
+            # Fleet reports a package installed before its last install steps;
+            # one that fails is rolled back, so wait for a second answer.
+            confirmed += 1
+            if confirmed == 2:
+                return
+        else:
+            confirmed = 0
+            if status not in (None, "installing"):
+                break
+        if time.monotonic() >= deadline:
+            break
+        time.sleep(INSTALL_POLL)
+    reported = (f"Fleet reports it as {status}" if status
+                else f"Fleet didn't say whether it is installed within {INSTALL_WAIT:.0f} seconds")
+    raise ToolError(
+        f"could not install Fleet integration {item.name} {item.version}: {reported} after the install "
+        f"request failed ({error}). Kibana's log says why, for example a package registry that doesn't "
+        "offer this version for this Kibana, or Elasticsearch timing out while Fleet installs the "
+        "package's assets. No Fleet policies were written"
+    )
+
+
+def _installed_after_installs(client: Any) -> dict[str, Any]:
+    """Fleet's installed packages, asking again while Kibana is busy after installing."""
+    import time
+
+    deadline = time.monotonic() + INSTALL_WAIT
+    while True:
+        try:
+            return client.installed_packages()
+        except ToolError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(INSTALL_POLL)
 
 
 def apply_plan(client: Any, plan: FleetPlan) -> bool:
@@ -887,13 +1012,34 @@ def apply_plan(client: Any, plan: FleetPlan) -> bool:
         if existing is not None and (existing.get("is_managed") or existing.get("is_preconfigured")):
             raise ToolError("Fleet policy became managed since review; rerun push")
     _preflight_references(client, plan.changes)
+    to_install: list[PackageInstall] = []
     if any(change.section == "package_policies" for change in plan.changes):
         installed = client.installed_packages()
+        planned = {(item.name, item.version) for item in plan.installs}
         for change in plan.changes:
             if change.section == "package_policies":
                 package = change.body["package"]
-                if _version(installed.get(package["name"])) != package["version"]:
-                    raise ToolError("Fleet installed packages changed since review; rerun push")
+                current = installed.get(package["name"])
+                if _version(current) == package["version"]:
+                    continue
+                if current is None and (package["name"], package["version"]) in planned:
+                    continue  # reviewed install, still needed
+                raise ToolError("Fleet installed packages changed since review; rerun push")
+        # A reviewed install someone else has made since is already done.
+        to_install = [item for item in plan.installs if installed.get(item.name) is None]
+    if to_install:
+        for item in to_install:
+            print(f"Installing Fleet integration {item.name} {item.version} ...", flush=True)
+            _install(client, item)
+            print(f"Fleet installed integration {item.name} {item.version}")
+        installed = _installed_after_installs(client)
+        for item in to_install:
+            if _version(installed.get(item.name)) != item.version:
+                raise ToolError(
+                    f"Fleet integration {item.name} {item.version} isn't ready after installing it "
+                    f"({_installed_state(installed.get(item.name))}); no Fleet policies were written. "
+                    "Check Kibana's Integrations page, then push again"
+                )
     actual_ids = dict(plan.agent_ids)
     for change in plan.changes:
         singular = "agent_policy" if change.section == "agent_policies" else "package_policy"

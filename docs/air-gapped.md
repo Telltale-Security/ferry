@@ -71,10 +71,11 @@ Elastic checkout, `airgap.json`, `rules/`, `exceptions/`, `profiles/`, `fleet-pr
 | `dist/` | Earlier archives. |
 
 [Fleet sync](fleet.md) profiles and their local sync baselines are included,
-and so is `state/`, the exception sync state of each Kibana space.
-Fleet integration packages are separate Elastic assets: install the required
-versions on the destination stack before pushing policies. They are not part
-of the Python wheel bundle.
+and so is `state/`, the exception sync state of each Kibana space. Fleet
+integration packages are separate Elastic assets and not part of the Python
+wheel bundle: push installs missing ones from the stack's package registry,
+so point Kibana at a local registry or install the required versions on the
+destination stack before pushing policies.
 
 Browser login sessions and browser profiles are kept under `.cache/browser-auth/`
 and are excluded from the archive. Each user signs in on the target machine.

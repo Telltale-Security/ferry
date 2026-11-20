@@ -38,6 +38,11 @@ sync_fleet: false
 # Default: fleet-profiles/<Kibana host>/<space>.yml in the workspace.
 # fleet_profile: fleet-profiles/acme.yml
 # For a Fleet-only environment, set rule_dirs: [] and omit the rule profile.
+# Install the integration packages the Fleet policies need when the destination
+# doesn't have them (default: true). Installs are listed in the review and the
+# changelog before push makes them; push never upgrades an installed package.
+# --install-integrations and --no-install-integrations override this for one run.
+# install_integrations: true
 
 # Keep existing Kibana rule exception attachments when pushing (default: true).
 # Set false to use local exceptions_list references instead; omitted or empty
