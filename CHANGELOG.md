@@ -68,6 +68,10 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
   next pull or push that writes a file moves them into the sync state. Items
   keep their order in a file; new items from Kibana follow in the order
   Kibana created them.
+- `config.example.yml` lists every setting uncommented, at its default, with
+  `null` where the environment or a computed path fills it in.
+  `pull_exceptions: null` and `push_exceptions: null` now follow
+  `sync_exceptions`, like leaving them out.
 
 ### Removed
 

@@ -161,6 +161,37 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(config.pull_exceptions)
         self.assertEqual(config.exceptions_directory, self.root / "exceptions" / "acme")
 
+    def test_null_exception_directions_follow_sync_exceptions(self) -> None:
+        config = load_config(str(self.write("sync_exceptions: false\npull_exceptions: null\npush_exceptions: null\n")))
+        self.assertFalse(config.pull_exceptions)
+        self.assertFalse(config.push_exceptions)
+        config = load_config(str(self.write("sync_exceptions: false\npush_exceptions: true\n")))
+        self.assertFalse(config.pull_exceptions)
+        self.assertTrue(config.push_exceptions)
+
+    def test_the_example_config_spells_out_the_defaults(self) -> None:
+        """config.example.yml lists every setting: its values are the defaults, and its nulls defer to .env."""
+        workspace = Workspace(self.root)
+        example = Path(config_module.__file__).resolve().parent.parent / "config.example.yml"
+        workspace.config.write_text(example.read_text(encoding="utf-8"), encoding="utf-8")
+        os.environ.update({
+            "KIBANA_URL": "https://from-env:5601", "KIBANA_SPACE": "env-space",
+            "ELASTICSEARCH_URL": "https://es-from-env:9200", "IGNORE_SSL_ERRORS": "true",
+        })
+        config = load_config(workspace=workspace, validate_rule_dirs=False)
+        self.assertEqual((config.kibana_url, config.kibana_space, config.elasticsearch_url),
+                         ("https://from-env:5601", "env-space", "https://es-from-env:9200"))
+        self.assertTrue(config.ignore_ssl_errors)
+        top_level = {line.split(":")[0] for line in example.read_text(encoding="utf-8").splitlines()
+                     if line[:1].isalpha()}
+        self.assertEqual(top_level, set(config_module.TOP_LEVEL_KEYS))
+        # Apart from the paths and index patterns it sets, the example leaves every setting at its default.
+        workspace.config.write_text(
+            'rule_dirs: ["{elastic}/rules"]\npull_directory: ./rules/pulled\nprofile: profiles/example.yml\n'
+            "telemetry:\n  fallback_index_patterns: [logs-*]\n", encoding="utf-8",
+        )
+        self.assertEqual(config, load_config(workspace=workspace, validate_rule_dirs=False))
+
     def test_fleet_sync_is_opt_in_and_has_an_independent_profile(self) -> None:
         defaults = load_config()
         self.assertFalse(defaults.sync_fleet)
@@ -206,7 +237,7 @@ class ConfigTests(unittest.TestCase):
             ("preserve_exceptions: 0\n", "preserve_exceptions must be true or false"),
             ("preserve_exceptions: []\n", "preserve_exceptions must be true or false"),
             ('pull_exceptions: "no"\n', "pull_exceptions must be true or false"),
-            ("pull_exceptions: null\n", "pull_exceptions must be true or false"),
+            ("push_exceptions: 0\n", "push_exceptions must be true or false"),
             ("exceptions_directory: []\n", "exceptions_directory must be a non-empty string"),
             ('sync_fleet: "true"\n', "sync_fleet must be true or false"),
             ("sync_fleet: null\n", "sync_fleet must be true or false"),

@@ -179,8 +179,10 @@ class BrowserSession(requests.Session):
             response = super().request("GET", self.space_url + path, params=params,
                                        headers={"kbn-xsrf": "detection-tooling"},
                                        timeout=10, allow_redirects=False)
-        except requests.RequestException:
-            raise ConnectionFailed("could not reach Kibana to verify the browser session") from None
+        except requests.RequestException as exc:
+            raise ConnectionFailed(
+                f"could not reach Kibana to verify the browser session: {type(exc).__name__}: {exc}"
+            ) from None
         try:
             if _login_response(response):
                 return False

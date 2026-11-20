@@ -1,157 +1,134 @@
 # Environment config: where the rules live and how to reach Elastic.
 #
-# Copy this file to config.yml (used by default) or keep one file per
-# environment, e.g. environments/acme.yml, and select it with --config.
-# Both locations are gitignored. Paths are relative to this file.
-#
-# Values here win over environment variables and .env, which only fill in
-# what this file leaves out.
+# Copy this file to config.yml, or keep one file per environment, such as
+# environments/acme.yml, and select it with --config (both are gitignored).
+# Paths are relative to this file. Values here win over environment variables
+# and .env; null leaves a setting to them, or to its default.
 
-# Rule directories to load. Several repositories can be combined. {elastic} is
-# the checkout of this config's Elastic version (upstream.elastic.version), so
-# the Elastic rules always match the library that validates them.
+# Rule directories to load; list several to combine repositories. {elastic} is
+# the checkout of upstream.elastic.version, so Elastic's rules always match the
+# library that validates them.
 rule_dirs:
   - "{elastic}/rules"
-  # - ../detection-rules/rules
 
-# Where `sync.py pull` writes new rules from Kibana. Required when more than
-# one rule directory is configured.
+# Where `sync.py pull` writes new rules from Kibana. Required with more than one
+# rule directory.
 pull_directory: ./rules/pulled
 
-# Profile used when --profile is not given, and where build_profile.py writes
-# the rule profile when it has no --output.
+# The profile when --profile isn't given, and where build_profile.py writes
+# without --output.
 profile: profiles/example.yml
 
-# Let `sync.py push` create every local rule that is missing from Kibana
-# (default: false). New rules start disabled unless the profile enables them,
-# whatever their rule file says. Otherwise push only creates the missing rules
-# the profile enables; rule files that leave out `enabled` count as enabled.
-# --create-missing and --no-create-missing override this for one run.
+# null uses KIBANA_URL, KIBANA_SPACE and ELASTICSEARCH_URL; with no space set
+# anywhere, the default space.
+kibana:
+  url: null
+  space: null
+elasticsearch:
+  url: null  # used by validate.py telemetry
+
+# For Elastic Cloud, instead of the URLs; null uses ELASTIC_CLOUD_ID.
+cloud_id: null
+
+# The environment variable holding the API key; the key never goes in this file.
+api_key_env: ELASTIC_API_KEY
+
+# Kibana login in a browser window, used without an API key, and when a proxy
+# redirects API requests to SSO.
+browser:
+  executable: null  # null finds the bundled or system Chromium
+  timeout: 300      # seconds to finish logging in, including MFA
+
+# Skip TLS certificate verification for Kibana, Elasticsearch and the rules
+# repository `sync.py publish` pushes to (not the Elastic download). Insecure:
+# prefer trusting your certificate authority. null uses IGNORE_SSL_ERRORS.
+ignore_ssl_errors: null
+
+# Push creates every local rule missing from Kibana, disabled unless the profile
+# enables it. false creates only the missing rules the profile enables (a rule
+# file without `enabled` counts as enabled). Flags: --[no-]create-missing.
 create_missing: false
 
-# Set up and start the anomaly detection jobs of enabled machine learning rules
-# before pushing them (default: false). The review and changelog list every job
-# first; push never stops one. See docs/ml-jobs.md.
-# --start-ml-jobs and --no-start-ml-jobs override this for one run.
-# start_ml_jobs: false
+# Push sets up and starts the anomaly detection jobs of enabled machine learning
+# rules, listed in the review first; it never stops one. See docs/ml-jobs.md.
+# Flags: --[no-]start-ml-jobs.
+start_ml_jobs: false
 
-# Sync Fleet agent and integration policies alongside rules (default: false).
-# build_profile.py captures them in the Fleet profile; push applies it.
-# Push merges with existing configuration; local Fleet profile values win
-# conflicts. Unrelated policies, integrations and agent assignments are kept.
+# Sync Fleet agent and integration policies: build_profile.py captures them in
+# the Fleet profile, and push merges that into Fleet, where its values win.
+# Other policies, integrations and agent assignments are kept. A Fleet-only
+# environment sets rule_dirs: [] and profile: null.
 sync_fleet: false
-# Separate from the rule profile. Paths are relative to this config file.
-# Default: fleet-profiles/<Kibana host>/<space>.yml in the workspace.
-# fleet_profile: fleet-profiles/acme.yml
-# For a Fleet-only environment, set rule_dirs: [] and omit the rule profile.
-# Install the integration packages the Fleet policies need when the destination
-# doesn't have them (default: true). Installs are listed in the review and the
-# changelog before push makes them; push never upgrades an installed package.
-# --install-integrations and --no-install-integrations override this for one run.
-# install_integrations: true
+# The Fleet profile, separate from the rule profile; null:
+# fleet-profiles/<Kibana host>/<space>.yml in the workspace.
+fleet_profile: null
+# Push installs the integration packages that Fleet policies and ML jobs need and
+# the destination lacks, listed in the review and changelog first. It never
+# upgrades an installed package. Flags: --[no-]install-integrations.
+install_integrations: true
 
-# Keep existing Kibana rule exception attachments when pushing (default: true).
-# Set false to use local exceptions_list references instead; omitted or empty
-# local references will detach existing exception lists from updated rules.
-# Exception list contents are never overwritten by this tooling.
+# Keep the exception lists attached to rules in Kibana when pushing. false
+# attaches the rule files' exceptions_list instead, so a list a rule file leaves
+# out is detached.
 preserve_exceptions: true
 
-# Sync the exception lists attached to Kibana rules (custom and prebuilt) with
-# local YAML files: pull saves them, push sends local changes (default: true).
+# Sync the exception lists attached to rules with local YAML files: pull saves
+# them, push sends local changes. pull_exceptions and push_exceptions set one
+# direction; null follows sync_exceptions.
 sync_exceptions: true
-# Or set one direction only; these override sync_exceptions.
-# pull_exceptions: true
-# push_exceptions: false
-# Where the files live (default: exceptions/<Kibana host>/<space> next to the
-# scripts). The files hold nothing specific to one installation, so several
-# environments can share a directory; each keeps its sync state in state/.
-# exceptions_directory: ../detection-rules/exceptions/acme
-# Recreate lists and items deleted in Kibana since the last sync (default:
-# false, which skips them with a warning). Lists and items the space never had
-# are always created.
-# --recreate-exceptions and --no-recreate-exceptions override this for one run.
-# recreate_exceptions: false
-
-# Connection settings. Leave them out to use KIBANA_URL, KIBANA_SPACE and
-# ELASTICSEARCH_URL from .env instead.
-# kibana:
-#   url: https://your-kibana:5601
-#   space: default
-#
-# elasticsearch:
-#   url: https://your-elasticsearch:9200
-
-# Alternative to the URLs above for Elastic Cloud.
-# cloud_id: deployment-name:base64-data
-
-# Name of the environment variable holding this environment's API key
-# (default: ELASTIC_API_KEY). Keys are never stored in this file.
-# api_key_env: ACME_ELASTIC_API_KEY
-
-# Without an API key, sign in to Kibana in an interactive browser window.
-# An API key also falls back to browser login when a proxy redirects to SSO.
-# browser:
-#   executable: /usr/bin/chromium  # optional; bundled/system Chromium is detected
-#   timeout: 300                  # seconds to finish login, including MFA
-
-# Skip TLS certificate verification for Kibana, Elasticsearch and the HTTPS rules
-# repository that `sync.py publish` pushes to (see upstream.publish below). Only
-# that repository is affected, not the Elastic download.
-# Wins over the IGNORE_SSL_ERRORS environment variable. Insecure: prefer trusting
-# your certificate authority.
-# ignore_ssl_errors: false
+pull_exceptions: null
+push_exceptions: null
+# Where the files live; null: exceptions/<Kibana host>/<space>. They hold
+# nothing specific to one installation, so environments can share a directory.
+exceptions_directory: null
+# Push recreates lists and items deleted in Kibana since the last sync; false
+# skips them with a warning. Ones the space never had are always created.
+# Flags: --[no-]recreate-exceptions.
+recreate_exceptions: false
 
 # Used by `validate.py telemetry`.
 telemetry:
-  # Indices for rules that carry no index list, such as ES|QL rules.
+  # For rules without an index list, such as ES|QL rules.
   fallback_index_patterns:
     - logs-*
-  # A field only counts as available when it occurs in at least one document
-  # inside this window.
+  # A field counts as available when a document in this window has it.
   lookback: 24h
   timestamp_field: "@timestamp"
-  # Bound parallel mapping requests and concurrent searches within each batch.
-  workers: 4
-  msearch_batch_size: 20
-  # Cache only mappings, never document observations. Seconds; 0 disables it.
-  # Use --refresh-mappings after changing mappings, aliases or access rights.
+  workers: 4               # parallel mapping requests and searches
+  msearch_batch_size: 20   # searches per multi-search request
+  # Seconds to cache index mappings (never documents); 0 turns it off. Use
+  # --refresh-mappings after changing mappings, aliases or access rights.
   mapping_cache_ttl: 300
-  # Skip disabled-rule readiness advice to reduce the number of index scopes.
+  # Check only enabled rules, skipping advice on disabled rules that have data.
   enabled_only: false
 
-# Used by `sync.py update` and `sync.py publish`; no Kibana API key is needed.
+# Used by `sync.py update` and `sync.py publish`, which need no Kibana API key.
 upstream:
   elastic:
-    # Where Elastic's detection-rules are downloaded from: an HTTPS or SSH clone
-    # URL, or a local path, such as an internal mirror. Each version gets its own
-    # checkout, external/elastic/detection-rules-<version>, at the commit that
-    # upstream.lock (committed with this tooling) pins for it. Commands fetch it
-    # when they need it; `sync.py update` moves the pin to the newest commit.
-    # repository: https://github.com/elastic/detection-rules.git
-    # Your Elastic Stack version: the branch of Elastic's detection-rules this
-    # config uses (branches are named like the version, e.g. 9.5). Configs for
-    # different versions can coexist; each version needs its own virtualenv, as
-    # its Python packages differ. Quote it: an unquoted 9.5 is a number, and 9.10
-    # would become 9.1. In an airgap.py bundle, unset uses the version recorded
-    # in airgap.json. Else it follows upstream's default branch (main), the
+    # Where Elastic's detection-rules come from: an HTTPS or SSH clone URL, or a
+    # local path such as an internal mirror. Each version is fetched when needed
+    # to external/elastic/detection-rules-<version>, at the commit upstream.lock
+    # pins; `sync.py update` moves the pin to the newest commit.
+    repository: https://github.com/elastic/detection-rules.git
+    # Your Elastic Stack version, which selects the detection-rules branch, such
+    # as "9.5". Quote it: unquoted, 9.10 reads as 9.1. Each version needs its own
+    # virtualenv. null uses the version of an airgap.py bundle, else main, the
     # development version, which can be ahead of your stack.
-    # version: "9.5"
+    version: null
   publish:
-    # Placeholder: set the clone URL of your separate deployment rules repository.
+    # Clone URL of your deployment rules repository, separate from this one.
     repository: null
+    # The branch updates start from.
     base_branch: main
-    # Optional fixed branch name. When unset, defaults to update-YYYY-MM-DD
-    # using today's local date. The --branch option overrides this setting.
+    # null: update-YYYY-MM-DD with today's date. --branch overrides it.
     branch: null
-    # Entirely managed directory in the destination repository. Keep custom
-    # rules outside this path: updates replace their contents and remove old files.
-    # Receives rules/, rules_building_block/, LICENSE.txt and NOTICE.txt from Elastic.
+    # The directory in that repository this tooling owns: it receives Elastic's
+    # rules/, rules_building_block/, LICENSE.txt and NOTICE.txt, and each update
+    # replaces its contents. Keep custom rules outside it.
     elastic_directory: elastic
-    # For an HTTPS repository: the environment variable (set it in .env) holding a
-    # personal access token that can write to it (default: GIT_PAT). This is a
-    # variable name, never the token itself. Only that repository gets the token;
-    # SSH and local repositories ignore it. Use one name per environment.
-    # token_env: ACME_GIT_PAT
-    # User name sent with the token. GitHub and GitLab accept any non-blank name;
-    # set this for hosts that need a real one (default: x-access-token).
-    # username: x-access-token
+    # For an HTTPS repository: the environment variable holding a personal access
+    # token that can write to it. Only that repository gets the token.
+    token_env: GIT_PAT
+    # Sent with the token. GitHub and GitLab accept any name; set a real one for
+    # hosts that need it.
+    username: x-access-token

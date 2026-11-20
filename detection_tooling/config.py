@@ -376,9 +376,13 @@ def load_config(
             raise ToolError(f"{where}{key} must be true or false")
         return value
 
+    def override(key: str, default: bool) -> bool:
+        """A switch whose default is another setting: null, like leaving it out, follows that setting."""
+        return default if data.get(key) is None else boolean(key, default)
+
     sync_exceptions = boolean("sync_exceptions", True)
-    pull_exceptions = boolean("pull_exceptions", sync_exceptions)
-    push_exceptions = boolean("push_exceptions", sync_exceptions)
+    pull_exceptions = override("pull_exceptions", sync_exceptions)
+    push_exceptions = override("push_exceptions", sync_exceptions)
     exceptions_directory = _string(data, "exceptions_directory", where)
     recreate_exceptions = boolean("recreate_exceptions", False)
     sync_fleet = boolean("sync_fleet", False)

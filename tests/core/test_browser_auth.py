@@ -18,6 +18,7 @@ from detection_tooling.browser_auth import (
     BrowserOptions, BrowserSession, ProxyAwareSession, browser_session,
     chromium_executable, close_browser_sessions, kibana_session,
 )
+from detection_tooling.cli import run
 from detection_tooling.client import ElasticsearchClient, KibanaClient
 from detection_tooling.config import Config, load_config
 from detection_tooling.connection import AuthenticationFailed, ElasticConnection, PermissionDenied
@@ -93,6 +94,22 @@ class BrowserAuthenticationTests(unittest.TestCase):
             session.request("GET", self.url)
         login.assert_called_once_with("rules")
         self.assertEqual(raw.call_count, 2)
+
+    def test_cli_prints_browser_probe_exception(self):
+        detail = "[SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: unable to get local issuer certificate"
+        error = requests.exceptions.SSLError(detail)
+        stderr = io.StringIO()
+        with (
+            patch.object(requests.Session, "request", side_effect=error),
+            contextlib.redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as exit_status,
+        ):
+            run(lambda _: KibanaClient(self.connection).fetch_rules(), ["--workspace", str(self.root)])
+
+        self.assertEqual(exit_status.exception.code, 1)
+        self.assertEqual(
+            stderr.getvalue(), f"ERROR: could not reach Kibana to verify the browser session: SSLError: {detail}\n",
+        )
 
     def test_fleet_login_probes_fleet_instead_of_security_rules(self):
         session = self.session()
