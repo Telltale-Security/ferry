@@ -291,7 +291,9 @@ class PushCommandTests(unittest.TestCase):
             patch.dict(os.environ, {"KIBANA_URL": "https://kibana.example", "ELASTIC_API_KEY": "key"}, clear=True),
             patch.object(sync, "load_rules", return_value=self.rules),
             patch.object(sync, "kibana_client", return_value=object()),
-            patch.object(sync, "fetch_rules", side_effect=fetches) as self.fetcher,
+            # After the last read listed, Kibana stays as it is, such as for the read after enabling rules.
+            patch.object(sync, "fetch_rules", side_effect=lambda _kibana: fetches.pop(0) if len(fetches) > 1
+                         else fetches[0]) as self.fetcher,
             patch.object(sync, "import_rules", return_value=ImportResult(imported=["linux-new"])) as importer,
             patch.object(sync, "set_enabled", return_value=BulkResult(succeeded=1)) as setter,
             patch.object(sync, "is_interactive", return_value=interactive),
@@ -413,7 +415,8 @@ class PushCommandTests(unittest.TestCase):
             patch.dict(os.environ, {"KIBANA_URL": "https://kibana.example", "ELASTIC_API_KEY": "key"}, clear=True),
             patch.object(sync, "load_rules", return_value=self.rules),
             patch.object(sync, "kibana_client", return_value=object()),
-            patch.object(sync, "fetch_rules", side_effect=[self.before, self.before, after]),
+            # The plan, the attachment refresh, after importing, and after enabling.
+            patch.object(sync, "fetch_rules", side_effect=[self.before, self.before, after, after]),
             patch.object(sync, "import_rules", return_value=ImportResult(errors=["[linux-new] (400) bad"])),
             patch.object(sync, "set_enabled", return_value=BulkResult(failed=1, errors=["boom"])),
             contextlib.redirect_stdout(output),
@@ -488,7 +491,7 @@ class PushCommandTests(unittest.TestCase):
             source = local_rule(f"linux-new-{index:02}")
             self.rules.append(loaded(source))
         # The log must already contain the complete plan when application starts.
-        def apply(_kibana, _plan, _local, *, preserve_exceptions, revisions=None):
+        def apply(_kibana, _plan, _local, *, preserve_exceptions, rule_state=None):
             self.assertTrue(preserve_exceptions)
             saved = next(self.changelog_dir.glob("push-*.log")).read_text(encoding="utf-8")
             self.assertIn("[linux-new-24]", saved)

@@ -193,7 +193,7 @@ All are gitignored:
 | `changelogs/` | One log per applied push |
 | `reports/telemetry/` | One report per telemetry run |
 | `exceptions/` | Exception lists pulled from Kibana, per host and space |
-| `state/` | Each Kibana space's exception sync state and the rule revisions push recorded; keep it with the workspace |
+| `state/` | Each Kibana space's exception sync state, and the rule states and revisions push recorded for `sync.py pull` and `build_profile.py --update`; keep it with the workspace |
 | `vendor/` | Python packages bundled by `airgap.py prep`; see [Air-gapped machines](air-gapped.md) |
 | `dist/` | Archives written by `airgap.py prep` |
 

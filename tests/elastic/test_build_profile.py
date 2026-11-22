@@ -364,7 +364,7 @@ class BuildProfileCommandTests(unittest.TestCase):
         self.output.parent.mkdir()
         original = {"rules": {"one": {"severity": "low", "enabled": False}}}
         self.output.write_text(yaml.safe_dump(original))
-        with self.assertRaisesRegex(ToolError, "use --overwrite"):
+        with self.assertRaisesRegex(ToolError, "or --overwrite to build a new one"):
             self.run_command()
         self.assertEqual(yaml.safe_load(self.output.read_text()), original)
         self.run_command("--base", str(self.output), "--overwrite")

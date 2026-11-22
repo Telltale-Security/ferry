@@ -1,6 +1,5 @@
-"""Settings analysts change on prebuilt rules in Kibana are kept in the profile."""
+"""Settings analysts change on prebuilt rules in Kibana, as per-rule profile overrides."""
 
-import copy
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +7,7 @@ from pathlib import Path
 import yaml
 
 from detection_tooling import rule_settings
-from detection_tooling.profiles import apply_profile, load_profile
+from detection_tooling.profiles import apply_profile
 
 RULE_ID = "eb079c62-4481-4d6e-9643-3ca499df7aaa"
 
@@ -74,16 +73,8 @@ class CustomizedSettingsTests(unittest.TestCase):
 
 class ProfileTests(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
         self.setting = rule_settings.RuleSetting(RULE_ID, "External Alerts", "rule_name_override", "message",
                                                  "rule.name")
-
-    def write(self, text):
-        path = self.root / "profile.yml"
-        path.write_text(text, encoding="utf-8")
-        return load_profile(path)
 
     def test_settings_become_per_rule_overrides_next_to_existing_ones(self):
         data = rule_settings.with_settings({"schema_version": 1, "rules": {RULE_ID: {"enabled": True}}},
@@ -91,54 +82,68 @@ class ProfileTests(unittest.TestCase):
         self.assertEqual(data["rules"][RULE_ID], {"enabled": True, "rule_name_override": "rule.name"})
         self.assertEqual(rule_settings.with_settings({}, [self.setting]),
                          {"rules": {RULE_ID: {"rule_name_override": "rule.name"}}})
+        self.assertEqual(yaml.safe_load(rule_settings.overrides_yaml([self.setting])),
+                         {"rules": {RULE_ID: {"rule_name_override": "rule.name"}}})
 
-    def test_generated_profile_is_rewritten_with_its_header_and_then_matches_kibana(self):
-        profile = self.write(
-            "# Generated from Kibana detection rule enablement.\n"
-            "schema_version: 1\nname: Lab\ndefaults:\n  enabled: false\n"
-            f"rules:\n  {RULE_ID}:  # External Alerts\n    enabled: true\n"
-        )
-        problem = rule_settings.save_settings(profile, [self.setting], {RULE_ID: "External Alerts"})
-        self.assertIsNone(problem)
-        text = profile.path.read_text(encoding="utf-8")
-        self.assertTrue(text.startswith("# Generated from Kibana detection rule enablement.\n"))
-        self.assertIn(f"{RULE_ID}:  # External Alerts", text)
-        saved = load_profile(profile.path)
+    def test_once_the_profile_keeps_a_setting_it_is_no_longer_found(self):
         effective = [local_rule()]
-        apply_profile(effective, saved.data)
+        apply_profile(effective, rule_settings.with_settings({"schema_version": 1}, [self.setting]))
         self.assertEqual(effective[0]["rule_name_override"], "rule.name")
         remote = kibana_rule(["rule_name_override"], rule_name_override="rule.name")
         self.assertTrue(rule_settings.customized_settings(effective, {RULE_ID: remote}).is_empty)
 
-    def test_hand_written_comments_are_never_dropped(self):
-        text = "schema_version: 1\nmatch: []\n  # Disable all macOS rules\nrules: {}\n"
-        profile = self.write(text)
-        problem = rule_settings.save_settings(profile, [self.setting], {})
-        self.assertIn("comments that rewriting it would drop", problem)
-        self.assertEqual(profile.path.read_text(encoding="utf-8"), text)
-        self.assertEqual(yaml.safe_load(rule_settings.overrides_yaml([self.setting])),
-                         {"rules": {RULE_ID: {"rule_name_override": "rule.name"}}})
 
+class RuleStateTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.path = Path(temporary.name) / "state" / "rules.yml"
+        self.other = {**local_rule(), "rule_id": "other", "name": "Other"}
 
-class RevisionTests(unittest.TestCase):
-    def test_push_records_revisions_of_rules_kibana_holds_as_local(self):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "state" / "rules.yml"
-            other = {**local_rule(), "rule_id": "other", "name": "Other"}
-            remote = {RULE_ID: kibana_rule(revision=5), "other": {**kibana_rule(revision=9), "rule_id": "other",
-                                                                   "name": "Other", "severity": "high"}}
-            self.assertTrue(rule_settings.record_revisions(path, [local_rule(), other], remote))
-            self.assertEqual(rule_settings.load_revisions(path), {RULE_ID: 5})
-            self.assertFalse(rule_settings.record_revisions(path, [local_rule(), other], copy.deepcopy(remote)))
+    def remote(self):
+        return {RULE_ID: kibana_rule(revision=5),
+                "other": {**kibana_rule(revision=9), "rule_id": "other", "name": "Other", "severity": "high",
+                          "enabled": False},
+                "kibana-only": {**kibana_rule(revision=2), "rule_id": "kibana-only", "name": "Kibana only"}}
 
-            remote["other"]["severity"] = "medium"
-            remote[RULE_ID]["severity"] = "high"  # edited in Kibana: keeps its old record
-            rule_settings.record_revisions(path, [local_rule(), other], remote)
-            self.assertEqual(rule_settings.load_revisions(path), {RULE_ID: 5, "other": 9})
+    def test_push_records_every_enabled_state_and_the_content_kibana_holds_as_local(self):
+        self.assertTrue(rule_settings.record_push(self.path, [local_rule(), self.other], self.remote()))
+        state = rule_settings.RuleState.load(self.path)
+        self.assertEqual(state.enabled, {RULE_ID: True, "other": False, "kibana-only": True})
+        self.assertEqual(state.revisions, {RULE_ID: 5})  # "other" differs from its rule file
+        self.assertEqual(state.content, {RULE_ID: rule_settings.fingerprint(local_rule())})
+        self.assertFalse(rule_settings.record_push(self.path, [local_rule(), self.other], self.remote()))
+        self.assertIn(f"{RULE_ID}: {{enabled: true, revision: 5, content: ", self.path.read_text(encoding="utf-8"))
 
-            path.write_text("revisions: [1]\n", encoding="utf-8")
-            with self.assertRaisesRegex(Exception, "invalid rule sync state"):
-                rule_settings.load_revisions(path)
+    def test_a_rule_edited_in_kibana_keeps_its_record_and_deleted_rules_lose_theirs(self):
+        rule_settings.record_push(self.path, [local_rule(), self.other], self.remote())
+        remote = self.remote()
+        remote["other"]["severity"] = "medium"  # now matches its rule file
+        remote[RULE_ID].update(severity="high", revision=6)  # edited in Kibana
+        del remote["kibana-only"]
+        rule_settings.record_push(self.path, [local_rule(), self.other], remote)
+        state = rule_settings.RuleState.load(self.path)
+        self.assertEqual(state.revisions, {RULE_ID: 5, "other": 9})
+        self.assertNotIn("kibana-only", state.enabled)
+
+    def test_the_fingerprint_leaves_out_exception_attachments_and_enablement(self):
+        attached = local_rule(enabled=False, exceptions_list=[{"id": "x", "list_id": "x", "type": "detection",
+                                                                  "namespace_type": "single"}])
+        self.assertEqual(rule_settings.fingerprint(attached), rule_settings.fingerprint(local_rule()))
+        self.assertNotEqual(rule_settings.fingerprint(local_rule(severity="high")),
+                            rule_settings.fingerprint(local_rule()))
+
+    def test_older_state_files_and_invalid_ones(self):
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(f"revisions:\n  {RULE_ID}: 4\n", encoding="utf-8")
+        state = rule_settings.RuleState.load(self.path)
+        self.assertEqual((state.revisions, state.enabled, state.is_empty), ({RULE_ID: 4}, {}, False))
+        self.assertTrue(rule_settings.RuleState.load(self.path.with_name("absent.yml")).is_empty)
+        for text in ("revisions: [1]\n", "rules: []\n", f"rules:\n  {RULE_ID}: {{enabled: 'yes'}}\n"):
+            with self.subTest(text=text):
+                self.path.write_text(text, encoding="utf-8")
+                with self.assertRaisesRegex(Exception, "invalid rule sync state"):
+                    rule_settings.RuleState.load(self.path)
 
 
 if __name__ == "__main__":

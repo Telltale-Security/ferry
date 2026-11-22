@@ -33,6 +33,7 @@ library. Each Elastic version your configs use gets its own checkout in
 | Command | What it does | Details |
 |---|---|---|
 | `build_profile.py` | Reads which rules are enabled in Kibana and writes a profile that reproduces it, summarized by tag categories. With `sync_fleet: true`, also captures Fleet's policies in the Fleet profile. | [Profiles](docs/profiles.md#building-a-profile-from-kibana) |
+| `build_profile.py --update` | Brings an existing profile up to date with what analysts changed in Kibana since the last push, changing only those rules. | [Updating a profile](docs/profiles.md#updating-a-profile-from-kibana) |
 | `build_profile.py --merge` | Combines two or more detection rule profiles into one YAML file and prompts when values conflict. | [Merging profiles](docs/profiles.md#merging-profiles) |
 | `sync.py push` | Reviews the changes needed to make Kibana match the local rules and profile, then applies them after confirmation. Never deletes rules. | [Commands](docs/commands.md#syncpy-push) |
 | `sync.py pull` | Saves new custom rules from Kibana as local TOML files and reports rules changed there. Never overwrites local files. | [Commands](docs/commands.md#syncpy-pull) |
@@ -169,6 +170,7 @@ python validate.py rules                            # schema and queries
 python validate.py telemetry                        # data coverage
 python sync.py push                         # review, then apply
 python sync.py pull                                 # bring Kibana-side rules and exceptions back
+python build_profile.py --update                    # and the rule states and settings analysts changed
 ```
 
 The validators exit non-zero when anything fails, and push runs without

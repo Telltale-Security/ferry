@@ -11,6 +11,7 @@ tuning.
 - [Overriding fields](#overriding-fields)
 - [Using a profile](#using-a-profile)
 - [Building a profile from Kibana](#building-a-profile-from-kibana)
+- [Updating a profile from Kibana](#updating-a-profile-from-kibana)
 - [Merging profiles](#merging-profiles)
 
 See [`profiles/example.yml`](../profiles/example.yml) for an annotated
@@ -89,9 +90,8 @@ rules:
     rule_name_override: rule.name
 ```
 
-`sync.py pull` and `build_profile.py` write these overrides themselves for
-settings analysts changed in Kibana; see
-[Settings changed in Kibana](#settings-changed-in-kibana).
+`build_profile.py` writes these overrides itself for settings analysts changed
+in Kibana; see [Settings changed in Kibana](#settings-changed-in-kibana).
 
 Profiles are validated strictly. Unknown keys or conditions, empty `where`
 clauses and wrongly typed values are errors rather than being skipped, so a
@@ -118,19 +118,24 @@ gitignored.
 
 When an analyst changes a prebuilt rule in Kibana, such as its rule name
 override, severity or schedule, Kibana marks the rule as customized and names
-the fields that changed. `sync.py pull` turns each such field whose Kibana
+the fields that changed. `build_profile.py` turns each such field whose Kibana
 value differs from what the rule file and profile give into a per-rule
 override in the profile, so the next push keeps it instead of reverting it,
-and every installation the profile is pushed to gets it:
+and every installation the profile is pushed to gets it.
+
+`sync.py pull` only reports these settings, with the overrides that would keep
+them. `build_profile.py` is the only command that writes a profile:
 
 ```text
 Rule settings changed in Kibana (rule file and profile value -> Kibana's):
   [eb079c62-4481-4d6e-9643-3ca499df7aaa] External Alerts: rule_name_override  message -> rule.name
-  Kept 1 setting(s) as per-rule overrides in profiles/acme.yml
+  Push reverts these unless the profile keeps them: build_profile.py --update adds them as per-rule overrides, or add these to its rules: yourself:
+    rules:
+      eb079c62-4481-4d6e-9643-3ca499df7aaa:
+        rule_name_override: rule.name
 ```
 
-`build_profile.py` adds the same overrides to the profiles it builds. Some
-things are left out:
+Some things are left out:
 
 - **Exception lists and enabled states** are synced in their own ways.
 - **Custom rules** aren't covered: pull reports their changes, and their rule
@@ -140,14 +145,12 @@ things are left out:
 - **Kibana before 9.1** doesn't say which fields changed; pull reports the
   customized rules instead.
 
-Pull rewrites the profile from its data and keeps its leading comments and
-the rule-name comments it writes itself. When rewriting would drop other
-comments, pull leaves the file alone and prints the overrides to add.
-
-After a push, Kibana's revision of each rule that matches the local rule is
-recorded in `state/rules/<Kibana host>/<space>.yml`. Pull leaves rules that
-are still at that revision alone, so a profile change you haven't pushed yet
-isn't replaced by Kibana's older value.
+After a push, what Kibana holds is recorded in
+`state/rules/<Kibana host>/<space>.yml`: every rule's enabled state and, for
+rules that match the rule file and profile, Kibana's revision. Pull doesn't
+report rules that are still at that revision, as their differences are profile
+changes you haven't pushed yet. `build_profile.py --update` uses the same
+record; see [Updating a profile from Kibana](#updating-a-profile-from-kibana).
 
 ## Building a profile from Kibana
 
@@ -159,10 +162,25 @@ it also builds the Fleet profile; see [Fleet policies](fleet.md#building-and-ref
 
 Without output options it writes to the paths in the config: the rule profile
 to `profile`, and with `sync_fleet: true` the Fleet profile to its configured
-path. A file that already exists is only replaced with `--overwrite`, which
-builds it anew; add `--base` to refresh it instead, keeping your edits.
-`--output` or `--base` builds only the rule profile, and `--fleet-output` or
-`--fleet-base` only the Fleet profile.
+path. When a profile there already exists, an interactive run asks what to do
+with it before reading Kibana:
+
+```text
+The rule profile profiles/acme.yml already exists.
+  1. Update it: take in only what analysts changed in Kibana since the last push (--update)  (default)
+  2. Rebuild it: Kibana's enabled state for every rule, keeping your tuning (--base profiles/acme.yml)
+  q. Cancel
+Choose 1, 2 or q [1]:
+```
+
+Updating is the default once a push has recorded the space, and rebuilding
+before that. For the Fleet profile, the choice is to refresh it, keeping your
+edits (`--fleet-base`), or to leave it as it is. Without a terminal to ask, the
+command stops instead and names these options. `--overwrite` builds new
+profiles without asking, replacing the existing ones.
+
+`--output`, `--base` or `--update` builds only the rule profile, and
+`--fleet-output` or `--fleet-base` only the Fleet profile.
 
 ```text
 $ python build_profile.py --output profiles/acme.yml
@@ -220,16 +238,85 @@ so that usually means enabled, and push would then create and enable them.
 It also accepts `--config`, `--rules-dir` and `--no-cache`; see
 [Common options](commands.md#common-options).
 
-To refresh an existing profile in place:
+To rebuild an existing profile in place, regrouping it from Kibana's states:
 
 ```bash
 python build_profile.py --base profiles/acme.yml --overwrite   # profiles/acme.yml is the config's profile
 ```
 
-The command only reads Kibana. It captures enablement only: query edits,
-exceptions and actions made in Kibana aren't imported. Use
-[`sync.py pull`](commands.md#syncpy-pull) for custom rule content and
-exceptions.
+That takes Kibana's state for every rule, including where the profile has
+changes you haven't pushed yet. To take in only what analysts changed, use
+[`--update`](#updating-a-profile-from-kibana) instead.
+
+The command only reads Kibana. It captures enabled states and the settings
+analysts changed on prebuilt rules: custom rule content, exceptions and actions
+made in Kibana aren't imported. Use [`sync.py pull`](commands.md#syncpy-pull)
+for custom rule content and exceptions.
+
+## Updating a profile from Kibana
+
+```bash
+python build_profile.py --update                      # the config's profile
+python build_profile.py --update profiles/acme.yml
+```
+
+`--update` changes an existing profile in place, only for the rules analysts
+changed in Kibana since the last push. Use it to keep a profile current, such
+as a merged one, without rebuilding it. For each rule it compares the
+profile's value, Kibana's value, and what Kibana held after the last push,
+which push records in `state/rules/<Kibana host>/<space>.yml`:
+
+| Since the last push | Result |
+|---|---|
+| Changed in Kibana | The rule's per-rule override takes Kibana's value, or is dropped when the rest of the profile already gives it |
+| Changed in the profile or rule file | Left alone: a change you haven't pushed yet |
+| Changed on both sides | You choose which value to keep. This only happens for settings: an enabled state that changed on both sides changed to the same value. |
+| Rule created in Kibana | Its enabled state and settings are taken |
+| Rule deleted in Kibana | Disabled in the profile, so push doesn't bring it back enabled |
+| Not recorded by a push | Left alone and counted |
+
+It takes every rule's enabled state and, for prebuilt rules, the settings
+Kibana marks as customized. Fields the profile overrides for a rule are
+compared too, so a setting an analyst reverted to Elastic's in Kibana drops
+its override. Fields removed in Kibana can't be expressed by a profile and are
+only reported; custom rule content and exceptions are [pulled](commands.md#syncpy-pull)
+instead.
+
+Only per-rule overrides change. Defaults, match entries, the order of the
+rules, the header and the rule-name comments stay as they are, so the diff
+shows exactly the rules analysts changed. If the profile has other comments
+that rewriting it would drop, the update stops and you can make the listed
+changes yourself.
+
+```text
+$ python build_profile.py --update
+Reading detection rules from https://acme-kibana:5601 (space: default) ...
+
+Changed in Kibana since the last push (profile value -> Kibana's):
+  [d9af2479-ad13-4471-a312-f586517f1243] Unusual Sudo Activity: enabled  true -> false
+  [eb079c62-4481-4d6e-9643-3ca499df7aaa] External Alerts: rule_name_override  message -> rule.name
+Left alone: 2 rule(s) enabled or disabled in the profile, not pushed yet
+
+Write 2 change(s) to profiles/acme.yml? [y/N] y
+Rule profile updated: profiles/acme.yml
+```
+
+`--yes` writes without asking; settings changed on both sides are still
+asked. A space that no push has recorded yet can't be updated: push once
+first, or rebuild the profile with `--base`. The record lives in the
+workspace's `state/` directory, so update from the workspace that pushes to
+the space.
+
+`--update` can't be combined with `--output`, `--base`, `--name`,
+`--no-group`, `--keep-missing`, `--overwrite` or `--merge`. With
+`--fleet-output` or `--fleet-base` it builds the Fleet profile as well.
+
+A routine that brings everything analysts did in Kibana back:
+
+```bash
+python sync.py pull                # new custom rules and exception files
+python build_profile.py --update   # enabled states and settings
+```
 
 ## Merging profiles
 
@@ -279,3 +366,16 @@ Input paths and `--output` are relative to the current directory. To use the
 combined profile, set `profile` in the environment config or pass
 `--profile profiles/combined.yml` to a command that applies profiles. See
 [using a profile](#using-a-profile).
+
+### Keeping a merged profile up to date
+
+Merge once, then treat the combined file as the environment's profile: push
+it, and keep it current with [`build_profile.py --update`](#updating-a-profile-from-kibana),
+which changes only the rules analysts changed in Kibana. Regenerating it from
+the source profiles would lose those changes, as they can't be traced back to
+the source they belong in.
+
+To take in a later change to a source profile, merge it into the combined
+file (`--merge profiles/combined.yml profiles/windows.yml --output
+profiles/combined.yml --overwrite`). The merge asks wherever the two
+disagree, which includes the rules analysts changed since.

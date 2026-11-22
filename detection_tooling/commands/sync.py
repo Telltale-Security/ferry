@@ -633,13 +633,14 @@ def confirm_push(changelog: str) -> bool:
 
 def apply_plan(
     kibana: Any, plan: PushPlan, local: list[dict[str, Any]], *, preserve_exceptions: bool = True,
-    revisions: Path | None = None,
+    rule_state: Path | None = None,
 ) -> bool:
     """Change exception lists, import new and changed rules, attach exception
     lists to rules, then set enabled states. Returns success.
 
-    With ``revisions``, records there the revision of each rule Kibana now
-    holds as the local rule, so pull knows which rules were edited in Kibana since.
+    With ``rule_state``, records there what Kibana holds afterwards (see
+    rule_settings.RuleState), so pull and build_profile.py --update can tell
+    which rules were changed in Kibana since.
     """
     if plan.fleet is not None:
         print("Applying Fleet policy changes ...")
@@ -681,10 +682,10 @@ def apply_plan(
     # Read Kibana again: imports may not keep the enabled state, and new rules
     # only get their Kibana ids now.
     current = fetch_rules(kibana)
-    if revisions is not None:
-        rule_settings.record_revisions(revisions, local, current)
+    changed_since = False  # whether Kibana changed after it was read
     if plan.exceptions.attach:
         succeeded = exception_sync.attach_exception_lists(kibana, plan.exceptions, current) and succeeded
+        changed_since = True
     candidates = plan.create + plan.update + plan.enable + plan.disable
     for enabled in (True, False):
         # An updated rule can also be listed under enable or disable.
@@ -700,11 +701,14 @@ def apply_plan(
         action = "Enabling" if enabled else "Disabling"
         print(f"{action} {len(ids)} rule(s) ...", end=" ", flush=True)
         outcome = set_enabled(kibana, ids, enabled)
+        changed_since = True
         print(f"{outcome.succeeded} done, {outcome.failed} failed")
         if outcome.failed or outcome.errors:
             succeeded = False
             for error in outcome.errors:
                 print(f"  {error}", file=sys.stderr)
+    if rule_state is not None:
+        rule_settings.record_push(rule_state, local, fetch_rules(kibana) if changed_since else current)
     if exceptions_done:
         exception_sync.record_pushed(kibana, plan.exceptions, exceptions_done)
     return succeeded
@@ -811,7 +815,7 @@ def push(config: Config, args: argparse.Namespace) -> int:
             print(f"Applying changes to {target} ...", flush=True)
             try:
                 succeeded = apply_plan(kibana, plan, local, preserve_exceptions=config.preserve_exceptions,
-                                       revisions=exception_sync.state_path(config, "rules"))
+                                       rule_state=exception_sync.state_path(config, "rules"))
             except (Exception, KeyboardInterrupt) as exc:
                 print(f"\nPush stopped ({type(exc).__name__}): {exc}. Some changes may have been applied.",
                       file=sys.stderr)
@@ -1045,12 +1049,12 @@ def _save_new_rules(selected: list[Any], warnings: dict[str, str], directory: st
 
 
 def _pull_rule_settings(config: Config, local_rules: list[LocalRule], remote: dict[str, dict[str, Any]]) -> None:
-    """Keep the settings analysts changed on prebuilt rules in Kibana in the profile."""
+    """Report the settings analysts changed on prebuilt rules in Kibana. Only build_profile.py writes the profile."""
     profile = load_profile(config.profile) if config.profile is not None and config.profile.is_file() else None
     local = payloads(local_rules)
     if profile is not None:
         apply_profile(local, profile.data)
-    revisions = rule_settings.load_revisions(exception_sync.state_path(config, "rules"))
+    revisions = rule_settings.RuleState.load(exception_sync.state_path(config, "rules")).revisions
     found = rule_settings.customized_settings(local, remote, revisions=revisions)
     if found.is_empty:
         return
@@ -1068,18 +1072,10 @@ def _pull_rule_settings(config: Config, local_rules: list[LocalRule], remote: di
               f"changed ({', '.join(found.unnamed[:3])}{' ...' if len(found.unnamed) > 3 else ''})")
     if not found.settings:
         return
-    if profile is None:
-        print("  Not kept: no rule profile is configured; set profile in the config, or add these "
-              "overrides to one:")
-        print("    " + rule_settings.overrides_yaml(found.settings).replace("\n", "\n    ").rstrip())
-        return
-    names = {rule.id: rule.name for rule in local_rules}
-    problem = rule_settings.save_settings(profile, found.settings, names)
-    if problem is None:
-        print(f"  Kept {len(found.settings)} setting(s) as per-rule overrides in {profile.path}")
-    else:
-        print(f"  Not kept: {problem}")
-        print("    " + rule_settings.overrides_yaml(found.settings).replace("\n", "\n    ").rstrip())
+    update = "build_profile.py --update" if profile is not None else "build_profile.py"
+    print(f"  Push reverts these unless the profile keeps them: {update} adds them as per-rule overrides, "
+          "or add these to its rules: yourself:")
+    print("    " + rule_settings.overrides_yaml(found.settings).replace("\n", "\n    ").rstrip())
 
 
 def _pull_exceptions(kibana: Any, config: Config, args: argparse.Namespace,

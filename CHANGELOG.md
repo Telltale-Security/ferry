@@ -36,11 +36,29 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
   learning rules, from Kibana's ML modules or the integration packages that
   bring them, before it pushes the rules. The review and the changelog list
   every job first, and push never stops one. Off by default.
-- `sync.py pull` keeps the settings analysts change on prebuilt rules in
+- `build_profile.py` keeps the settings analysts change on prebuilt rules in
   Kibana, such as a rule name override, as per-rule overrides in the profile,
   so push no longer reverts them. It uses the fields Kibana marks as
-  customized (Kibana 9.1 and later), and leaves rules alone that are still at
-  the revision push recorded. `build_profile.py` keeps them too.
+  customized (Kibana 9.1 and later). `sync.py pull` reports them, with the
+  overrides that would keep them, but never changes the profile; it leaves
+  out rules still at the revision push recorded.
+- `build_profile.py --update` brings an existing rule profile up to date with
+  what analysts changed in Kibana since the last push: enabled states, and
+  the settings of prebuilt rules, as per-rule overrides. Profile changes not
+  pushed yet are left alone, settings changed on both sides are asked, and
+  defaults, match entries, the order of the rules and comments stay as they
+  are, so it suits merged profiles. It lists the changes and asks before
+  writing; `--yes` skips that. See
+  [Updating a profile from Kibana](docs/profiles.md#updating-a-profile-from-kibana).
+- `build_profile.py` without options asks what to do when the config's
+  profiles already exist: update the rule profile (`--update`, the default
+  once a push has recorded the space) or rebuild it (`--base`), and refresh
+  the Fleet profile (`--fleet-base`) or leave it. Without a terminal it stops
+  as before, naming the options.
+- Push records every rule's enabled state after the push, and a fingerprint
+  of each rule's content next to its revision, in
+  `state/rules/<Kibana host>/<space>.yml`. To record them as they are, push
+  reads Kibana once more after enabling rules or attaching exception lists.
 - `recreate_exceptions: true` in the config, or `--recreate-exceptions`, lets
   push recreate exception lists and items deleted in Kibana since the last
   sync. The review and the changelog mark them as recreated.

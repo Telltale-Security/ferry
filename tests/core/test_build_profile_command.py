@@ -85,7 +85,9 @@ class BuildProfileCommandTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ToolError, "rule profile already exists") as raised:
             self.run_command()
-        self.assertIn("use --overwrite to build a new one, or --base", str(raised.exception))
+        self.assertIn(f"use --update {self.rule_profile} to take in what analysts changed in Kibana since the last push, "
+                      f"--base {self.rule_profile} --overwrite to rebuild it keeping your tuning, "
+                      "or --overwrite to build a new one", str(raised.exception))
         self.assertEqual((self.rule_profile.read_bytes(), self.fleet_profile.read_bytes()), before)
         with self.assertRaisesRegex(ToolError, "or --fleet-base .* --overwrite to refresh it"):
             self.run_command("--fleet-output", str(self.fleet_profile))
@@ -93,6 +95,65 @@ class BuildProfileCommandTests(unittest.TestCase):
 
         self.run_command("--overwrite")
         self.assertNotIn("description", fleet.load_profile(self.fleet_profile)["agent_policies"][0])
+
+    def run_interactively(self, *answers):
+        with patch.object(build_profile, "is_interactive", return_value=True), \
+                patch("builtins.input", side_effect=[*answers, EOFError()]) as prompt:
+            code, text = self.run_command()
+        return code, text, prompt
+
+    def existing_profiles(self):
+        """Profiles built before, then edited locally."""
+        self.run_command()
+        data = yaml.safe_load(self.rule_profile.read_text(encoding="utf-8"))
+        data["match"] = [{"where": {"tags_contain_any": ["OS: Linux"]}, "set": {"severity": "high"}}, *data.get("match", [])]
+        self.rule_profile.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+        fleet_data = fleet.load_profile(self.fleet_profile)
+        fleet_data["agent_policies"][0]["description"] = "local edit"
+        fleet._atomic_yaml(self.fleet_profile, fleet_data)
+
+    def test_an_interactive_run_asks_how_to_refresh_existing_profiles(self):
+        self.existing_profiles()
+        # No push has recorded the space, so rebuilding is the default; Enter takes it.
+        code, text, prompt = self.run_interactively("", "")
+        self.assertEqual(code, 0, text)
+        self.assertIn("no push has recorded this space yet, so this changes nothing", text)
+        self.assertIn(f"Rebuild it: Kibana's enabled state for every rule, keeping your tuning (--base {self.rule_profile})"
+                      "  (default)", text)
+        self.assertEqual(prompt.call_count, 2)
+        rebuilt = yaml.safe_load(self.rule_profile.read_text(encoding="utf-8"))
+        self.assertEqual(rebuilt["match"][0], {"where": {"tags_contain_any": ["OS: Linux"]}, "set": {"severity": "high"}})
+        self.assertEqual(fleet.load_profile(self.fleet_profile)["agent_policies"][0]["description"], "local edit")
+
+    def test_choosing_update_and_leaving_the_fleet_profile(self):
+        self.existing_profiles()
+        before = (self.rule_profile.read_bytes(), self.fleet_profile.read_bytes())
+        code, text, _ = self.run_interactively("1", "2")
+        self.assertEqual(code, 0, text)
+        self.assertIn("No push has recorded the rules of this space", text)
+        self.assertIn("The profile needs no changes from Kibana.", text)
+        self.assertEqual((self.rule_profile.read_bytes(), self.fleet_profile.read_bytes()), before)
+        self.assertEqual(self.fleet_calls, 1)  # only the first build read Fleet
+
+    def test_cancelling_writes_nothing_and_reads_nothing(self):
+        self.existing_profiles()
+        before = (self.rule_profile.read_bytes(), self.fleet_profile.read_bytes())
+        for answers in (("q",), ("x", "q"), ()):  # cancel, after a wrong answer, or input ends
+            with self.subTest(answers=answers), self.assertRaisesRegex(ToolError, "cancelled; nothing was written"):
+                self.run_interactively(*answers)
+        self.assertEqual((self.rule_profile.read_bytes(), self.fleet_profile.read_bytes()), before)
+        self.assertEqual(self.rule_reads, 1)
+
+    def test_options_or_overwrite_skip_the_question(self):
+        self.existing_profiles()
+        tuning = {"where": {"tags_contain_any": ["OS: Linux"]}, "set": {"severity": "high"}}
+        with patch.object(build_profile, "is_interactive", return_value=True), \
+                patch("builtins.input", side_effect=AssertionError("asked")):
+            with self.assertRaisesRegex(ToolError, "rule profile already exists"):
+                self.run_command("--output", str(self.rule_profile))
+            code, text = self.run_command("--overwrite")
+        self.assertEqual(code, 0, text)
+        self.assertNotIn(tuning, yaml.safe_load(self.rule_profile.read_text(encoding="utf-8")).get("match", []))
 
     def test_fleet_options_build_only_the_fleet_profile(self):
         other = self.root / "other.yml"

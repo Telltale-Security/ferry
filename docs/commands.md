@@ -31,7 +31,12 @@ Paths given on the command line are relative to the current directory.
 ## `build_profile.py`
 
 Run `python build_profile.py` to capture Kibana rule enablement and, when
-configured, Fleet policies. See [building a profile from Kibana](profiles.md#building-a-profile-from-kibana).
+configured, Fleet policies. When those profiles already exist, it asks whether
+to update or rebuild them. See [building a profile from Kibana](profiles.md#building-a-profile-from-kibana).
+
+Use `--update [PATH]` to bring an existing rule profile up to date with what
+analysts changed in Kibana since the last push, changing only those rules. See
+[updating a profile](profiles.md#updating-a-profile-from-kibana).
 
 Use `--merge PROFILE PROFILE [PROFILE ...] --output PATH` to combine local
 detection rule profiles. The merge prompts when values conflict and offers
@@ -45,8 +50,8 @@ Exports Kibana's custom rules and compares them with the local rules. It
 reports new, changed (with the fields that differ) and unchanged rules, plus
 how many local rules aren't custom rules in Kibana. Changed local rules are
 never overwritten. Selected new rules are written as TOML. Settings analysts
-changed on prebuilt rules in Kibana are kept in the profile; see
-[Settings changed in Kibana](profiles.md#settings-changed-in-kibana).
+changed on prebuilt rules in Kibana are reported; pull never changes the
+profile. See [Settings changed in Kibana](profiles.md#settings-changed-in-kibana).
 
 ```bash
 python sync.py pull          # asks which new rules to add
