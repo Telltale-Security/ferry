@@ -136,7 +136,8 @@ troubleshooting.
 
    Elastic's rules and library aren't part of the clone. The first command
    that needs them downloads them for your config's Elastic version, at the
-   commit in `upstream.lock`. Each Elastic version needs its own Python
+   commit in `upstream.lock`. Without a pin there, it downloads the newest and
+   pins them; no separate `sync.py update` is needed. Each Elastic version needs its own Python
    packages: the first run names the file to install, such as
    `python -m pip install -r external/elastic/requirements-9.5.txt`. See
    [Installation](docs/installation.md#install).

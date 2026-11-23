@@ -26,7 +26,7 @@ class Workspace:
         if value := os.environ.get("DETECTION_TOOLING_HOME", "").strip():
             return cls(Path(value))
         checkout = Path(__file__).resolve().parent.parent
-        if (checkout / "upstream.lock").is_file():
+        if (checkout / "sync.py").is_file():  # the scripts sit in a checkout or bundle, not in site-packages
             return cls(checkout)
         return cls(Path.cwd())
 

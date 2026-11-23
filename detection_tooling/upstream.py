@@ -232,11 +232,6 @@ def write_lock(path: Path, branch: str, commit: str) -> bool:
     return True
 
 
-def config_option(config: UpstreamConfig) -> str:
-    """The --config option that selects this config again, for advice in messages."""
-    return f" --config {shlex.quote(config.config_argument)}" if config.config_argument else ""
-
-
 def checkout_revision(config: UpstreamConfig) -> str | None:
     """The commit checked out for the config's Elastic version, or None when it has no Git metadata.
 
@@ -320,11 +315,10 @@ def ensure_checkout(config: UpstreamConfig) -> Path:
     """
     branch, directory = config.elastic_branch, config.elastic_directory
     commit = read_lock(config.elastic_lock).get(branch)
-    if commit is None:
-        raise ToolError(f"{config.elastic_lock.name} pins no Elastic {branch} rules yet; run "
-                        f"python sync.py update elastic{config_option(config)} to pin the newest ones")
     if (directory / "detection_rules").is_dir() and not (directory / ".git").exists():
         return directory  # an airgap.py bundle, checked against the lock when it was packed
+    if commit is None:
+        return pin_missing(config)
     if reusable_revision(config) == commit:
         return directory
     check_local_paths(config)
@@ -339,6 +333,37 @@ def ensure_checkout(config: UpstreamConfig) -> Path:
         raise ToolError(f"{exc}\nOn a machine without network access, use an airgap.py bundle made with this "
                         "config: it carries this Elastic version.") from None
     return directory
+
+
+def pin_missing(config: UpstreamConfig) -> Path:
+    """Pin a version the lock file has no commit for: the checkout already on disk, else Elastic's newest.
+
+    Keeping the checkout on disk keeps the rules this machine already validated, without a download.
+    """
+    branch, directory, lock = config.elastic_branch, config.elastic_directory, config.elastic_lock.name
+    revision = reusable_revision(config)
+    if revision is not None:
+        write_lock(config.elastic_lock, branch, revision)
+        print(f"{lock} had no pin for Elastic {branch}; pinned the commit already checked out, {revision}. "
+              f"{pin_note(config)}", flush=True)
+        return directory
+    print(f"{lock} pins no Elastic {branch} rules yet, so the newest are fetched and pinned.", flush=True)
+    try:
+        pull(config)
+    except ToolError as exc:
+        raise ToolError(f"{exc}\nOn a machine without network access, use an airgap.py bundle made with this "
+                        "config: it carries this Elastic version.") from None
+    return directory
+
+
+def pin_note(config: UpstreamConfig) -> str:
+    """Advice after pinning: commit the lock file, unless the tooling repository ignores it."""
+    root, lock = workspace_root(config).resolve(), config.elastic_lock.resolve()
+    if (root / ".git").exists() and lock.is_relative_to(root):
+        relative = lock.relative_to(root).as_posix()
+        if git(root, "check-ignore", "-q", "--", relative, allowed=(0, 1)).returncode == 1:
+            return f"Commit {lock.name} so other checkouts use the same rules."
+    return "Other checkouts pin their own, the first time they need the rules."
 
 
 def elastic_requirements(checkout: Path) -> list[str]:
@@ -425,7 +450,7 @@ def pull(config: UpstreamConfig) -> None:
             swap_in(checkout, config.elastic_directory)
         pinned = write_lock(config.elastic_lock, config.elastic_branch, commit)
     lock = config.elastic_lock.name
-    note = f"Pinned in {lock}; commit it so other checkouts use the same rules." if pinned else f"{lock} already pins it."
+    note = f"Pinned in {lock}. {pin_note(config)}" if pinned else f"{lock} already pins it."
     print(f"Elastic {config.elastic_branch}: {commit} -> {config.elastic_directory}\n{note}")
 
 

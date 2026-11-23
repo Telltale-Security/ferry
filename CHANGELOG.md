@@ -8,6 +8,12 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 
 ### Added
 
+- Commands that need Elastic's rules pin a version that `upstream.lock` has no
+  commit for, instead of stopping with advice to run `sync.py update`. They pin
+  the checkout already on disk, keeping its rules without a download, or else
+  fetch and pin the newest commit. The advice to commit the lock file is left
+  out when the tooling repository gitignores it.
+
 - `build_profile.py --merge` combines local detection rule profiles into one
   YAML file and prompts on conflicts, with enabled as the default for
   enablement conflicts. See [Merging profiles](docs/profiles.md#merging-profiles).
@@ -65,6 +71,10 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 
 ### Changed
 
+- The scripts recognize their own checkout or bundle as the workspace by
+  `sync.py` next to the package rather than by `upstream.lock`, so a checkout
+  without a lock file still finds its `config.yml` when run from another
+  directory.
 - Fleet profiles are built by `build_profile.py` instead of `sync.py pull`:
   `--fleet-output` builds one and `--fleet-base` refreshes one, keeping local
   edits. A profile records the Kibana and space it came from, and a refresh

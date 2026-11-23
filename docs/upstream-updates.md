@@ -123,8 +123,17 @@ brings someone's new pin. The commit is fetched by its ID, so it works after
 the branch has moved on, and fetching never moves a pin. Only `update` does.
 
 Local changes or untracked files in the checkout stop the fetch rather than
-being discarded. A version that isn't pinned yet stops with the `update`
-command that pins it.
+being discarded.
+
+A version that `upstream.lock` doesn't pin yet, or every version when there is
+no lock file, is pinned by the first command that needs it. If its checkout is
+already on disk, that commit is pinned, so the rules stay as they were and
+nothing is downloaded. Otherwise the newest commit is fetched and pinned, as
+`update` does:
+
+```text
+upstream.lock had no pin for Elastic 9.5; pinned the commit already checked out, <commit>. Commit upstream.lock so other checkouts use the same rules.
+```
 
 ## Refresh upstream rules
 
@@ -141,8 +150,11 @@ pin to `upstream.lock`. A failed fetch leaves the previous checkout in place.
 ```text
 Updating the Elastic rules (branch 9.5) from https://github.com/elastic/detection-rules.git ...
 Elastic 9.5: <commit> -> <repository>/external/elastic/detection-rules-9.5
-Pinned in upstream.lock; commit it so other checkouts use the same rules.
+Pinned in upstream.lock. Commit upstream.lock so other checkouts use the same rules.
 ```
+
+When the tooling repository gitignores `upstream.lock`, the last line says
+instead that other checkouts pin their own.
 
 When the checkout already has the newest commit, nothing is downloaded. When
 the pin is unchanged, the last line says `upstream.lock already pins it.`

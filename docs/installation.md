@@ -46,8 +46,8 @@ DETECTION_TOOLING_HOME=/srv/detection-tooling detection-tooling validate rules
 ```
 
 The order is `--workspace PATH`, then `DETECTION_TOOLING_HOME`, then the source
-checkout when `upstream.lock` sits next to the package, then the current
-directory. The CLI alone resolves this choice. A workspace holds `config.yml`,
+checkout or bundle when the scripts (`sync.py`) sit next to the package, then
+the current directory. The CLI alone resolves this choice. A workspace holds `config.yml`,
 `.env`, `upstream.lock`, Elastic checkouts under `external/elastic/`, caches,
 exception lists, Fleet profiles under `fleet-profiles/`, changelogs and reports. Configured paths remain relative to
 the config file; command-line paths remain relative to the current directory.
@@ -98,11 +98,16 @@ python -m pip install -r requirements.txt
 Elastic's detection-rules aren't part of the clone. Each config names its
 Elastic version (`upstream.elastic.version`), and every version gets its own
 shallow Git checkout in `external/elastic/detection-rules-<version>`, at the
-commit [`upstream.lock`](../upstream.lock) pins for it. The commands that need
+commit `upstream.lock` pins for it. The commands that need
 it download it when it is missing or the pin has changed. These include
 `sync.py pull`, `push` and `publish`, `validate.py`, and
 `build_profile.py` when it loads local rule definitions. The checkouts are
-gitignored. The repository tracks the pins in `upstream.lock`.
+gitignored. Track `upstream.lock` in Git to give every checkout the same pins.
+
+Without a pin for the config's version, such as in a new clone without a lock
+file, the first of these commands pins one itself: the commit already checked
+out when there is one, otherwise the newest, which it downloads. See
+[Fetching the pinned commit](upstream-updates.md#fetching-the-pinned-commit).
 
 The scripts load `detection_rules` and its bundled KQL and Kibana packages
 (`lib/kql`, `lib/kibana`) straight from the checkout, but each Elastic version

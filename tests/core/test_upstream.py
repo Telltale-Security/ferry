@@ -168,7 +168,9 @@ class LockFileTests(unittest.TestCase):
                 with self.assertRaises(ToolError):
                     upstream.read_lock(self.path)
 
-    def test_the_committed_lock_file_is_valid(self):
+    def test_the_lock_file_is_valid(self):
+        if not UPSTREAM_LOCK.is_file():
+            self.skipTest("this checkout has no upstream.lock; the first command that needs Elastic pins one")
         self.assertTrue(upstream.read_lock(UPSTREAM_LOCK))
 
 
@@ -492,7 +494,8 @@ class GitWorkflowTests(unittest.TestCase):
         self.assertEqual((self.checkout / "rules/new.toml").read_text(), "# newer Elastic rule\n")
         self.assertEqual(self.git(self.checkout, "rev-parse", "--is-shallow-repository"), "true")
         self.assertEqual(self.pinned(), {"main": newest})
-        self.assertIn("Pinned in upstream.lock; commit it", self.output.getvalue())
+        self.assertIn("Pinned in upstream.lock. Commit upstream.lock so other checkouts use the same rules.",
+                      self.output.getvalue())
         self.assertEqual(self.git(self.tooling, "rev-parse", "HEAD"), self.tooling_head)
         self.assertEqual(self.git(self.tooling, "status", "--porcelain"), "?? upstream.lock")
         self.assert_no_staging_left()
@@ -620,19 +623,51 @@ class GitWorkflowTests(unittest.TestCase):
         upstream.write_lock(self.lock, "main", self.new_elastic_commit())
         with patch.object(upstream, "fetch_elastic") as fetch:
             upstream.ensure_checkout(self.config)
+            self.lock.unlink()  # a bundle needs no pin either
+            upstream.ensure_checkout(self.config)
         fetch.assert_not_called()
+        self.assertFalse(self.lock.exists())
 
-    def test_fetching_keeps_local_changes_and_needs_a_pin(self):
+    def test_fetching_keeps_local_changes(self):
         upstream.write_lock(self.lock, "main", self.new_elastic_commit())
         (self.checkout / "notes.txt").write_text("my notes")
         with self.assertRaisesRegex(ToolError, "local changes; fetching the pinned commit would discard them"):
             upstream.ensure_checkout(self.config)
         self.assertEqual(self.checked_out(), self.first_elastic)
         self.assertEqual((self.checkout / "notes.txt").read_text(), "my notes")
-        version = replace(self.config, elastic_version="9.5", config_argument="environments/lab 1.yml")
-        with self.assertRaisesRegex(ToolError, "pins no Elastic 9.5 rules yet; run python sync.py update elastic "
-                                               "--config 'environments/lab 1.yml'"):
+
+    def test_without_a_pin_the_checkout_on_disk_is_pinned_without_a_download(self):
+        self.new_elastic_commit()  # Elastic moved on; the rules on disk stay
+        self.lock.unlink()
+        with patch.object(upstream, "fetch_elastic") as fetch:
+            self.assertEqual(upstream.ensure_checkout(self.config), self.checkout)
+        fetch.assert_not_called()
+        self.assertEqual(self.pinned(), {"main": self.first_elastic})
+        self.assertIn(f"upstream.lock had no pin for Elastic main; pinned the commit already checked out, "
+                      f"{self.first_elastic}. Commit upstream.lock", self.output.getvalue())
+
+    def test_without_a_pin_or_checkout_the_newest_rules_are_fetched_and_pinned(self):
+        self.add_elastic_branch("9.5")
+        version = replace(self.config, elastic_version="9.5")
+        self.assertFalse(version.elastic_directory.exists())
+        with (self.tooling / ".gitignore").open("a") as gitignore:
+            gitignore.write("/upstream.lock\n")
+        self.assertEqual(upstream.ensure_checkout(version), version.elastic_directory)
+        newest = self.git(self.elastic, "rev-parse", "9.5")
+        self.assertEqual(self.checked_out(version.elastic_directory), newest)
+        self.assertEqual(self.pinned(), {"main": self.first_elastic, "9.5": newest})
+        output = self.output.getvalue()
+        self.assertIn("upstream.lock pins no Elastic 9.5 rules yet, so the newest are fetched and pinned.", output)
+        # The tooling repository ignores the lock, so there's nothing to commit.
+        self.assertIn("Pinned in upstream.lock. Other checkouts pin their own", output)
+        self.assert_no_staging_left()
+
+    def test_without_a_pin_a_failed_fetch_points_to_a_bundle(self):
+        version = replace(self.config, elastic_version="9.9")
+        with self.assertRaisesRegex(ToolError, r"(?s)cannot find Elastic version 9\.9.*airgap\.py bundle"):
             upstream.ensure_checkout(version)
+        self.assertNotIn("9.9", self.pinned())
+        self.assertFalse(version.elastic_directory.exists())
 
     def test_a_failed_fetch_keeps_the_previous_checkout(self):
         upstream.write_lock(self.lock, "main", "0" * 40)

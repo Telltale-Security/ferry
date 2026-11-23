@@ -132,8 +132,9 @@ keep, across from the old one.
 
 ## Repair an older bundle selecting main
 
-If `sync.py pull` reports `upstream.lock pins no Elastic main rules yet`, the
-effective config has no Elastic version and the older bundle has no manifest.
+If a command on the air-gapped machine reports `upstream.lock pins no Elastic
+main rules yet` and then fails to fetch them, the effective config has no
+Elastic version and the older bundle has no manifest.
 Check the checkout that was actually packed:
 
 ```bash
