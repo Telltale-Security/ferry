@@ -6,6 +6,8 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 
 ## Unreleased
 
+## 1.0.0 - 2026-11-23
+
 ### Added
 
 - Commands that need Elastic's rules pin a version that `upstream.lock` has no
