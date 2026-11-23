@@ -17,6 +17,7 @@ library. Each Elastic version your configs use gets its own checkout in
 - [Tools](#tools)
 - [Configuration](#configuration)
 - [Quickstart](#quickstart)
+- [Common flows](#common-flows): new Elastic rules on an air-gapped machine, moving to a fresh installation, `--update` or `--base`
 - [Installation](docs/installation.md): requirements, repository structure and updating the Elastic dependency
 - [Profiles](docs/profiles.md): choosing and tuning rules per environment
 - [Commands](docs/commands.md): every command and option in detail
@@ -220,3 +221,137 @@ license files. Keep custom rules outside it. The branch name uses
 `upstream.publish.branch` when set, otherwise `update-YYYY-MM-DD` for today's
 local date. See [Upstream updates](docs/upstream-updates.md) for configuration,
 authentication and recovery.
+
+## Common flows
+
+### Load new Elastic rules on an air-gapped machine
+
+The air-gapped machine can't download anything, so a machine with internet
+access packs the newest Elastic rules together with the tooling and its
+Python packages. See [Air-gapped machines](docs/air-gapped.md) for details.
+
+1. **Pack** on the machine with internet access, using the config of the
+   air-gapped environment, so the bundle holds its Elastic version:
+
+   ```bash
+   python airgap.py prep --config environments/acme.yml   # writes dist/detection-tooling-<date>-<time>.tar.gz
+   ```
+
+
+2. **Copy** the archive to the air-gapped machine and install it:
+
+   ```bash
+   tar -xzf detection-tooling-<date>-<time>.tar.gz
+   cd detection-tooling
+   python3 airgap.py setup
+   source .venv/bin/activate
+   ```
+
+   When a previous bundle is installed, extract the new one into a new
+   directory and move `.env` across, along with anything written on the
+   air-gapped machine, such as `state/`, exception files and pulled rules.
+
+3. **Check the config** points at the local Kibana. The bundle leaves out
+   `.env`: create one for an API key, or sign in in the browser.
+
+4. **Review and push:**
+
+   ```bash
+   python sync.py push --dry-run   # see what would change
+   python sync.py push             # review, then apply
+   ```
+
+   Push updates the rules your profile enables to Elastic's new versions and
+   creates the new rules it enables. Add `--create-missing` to also create the
+   other new Elastic rules, disabled, so analysts can find and enable them in
+   Kibana.
+
+### Save your rules and deploy them to a fresh installation
+
+What an installation runs can be kept in Git: custom rules, exception lists,
+and a profile with which rules are enabled and how they're tuned. Here the
+current installation's config is `environments/old.yml`.
+
+1. **Save** what the current installation has:
+
+   ```bash
+   python sync.py pull --config environments/old.yml       # custom rules as TOML, exception lists as YAML
+   python build_profile.py --config environments/old.yml   # enabled states and prebuilt rule settings, as a profile
+   ```
+
+   Make sure the config's `rule_dirs` include the directory pull writes to, so
+   push finds the pulled rules. With `sync_fleet: true`, the second command also
+   saves the Fleet policies.
+
+2. **Commit** the pulled rules, `exceptions/` and `profiles/` (and
+   `fleet-profiles/`) to Git.
+
+3. **Configure the fresh installation:** copy the config to
+   `environments/new.yml` and change `kibana.url` and `kibana.space`, and
+   `upstream.elastic.version` if the new stack runs another version. The
+   exception files and Fleet profile are saved per Kibana host by default, so
+   point the new config at the saved ones:
+
+   ```yaml
+   # Relative to environments/; the saved files are at exceptions/<host>/<space>.
+   exceptions_directory: ../exceptions/old-kibana/default
+   fleet_profile: ../fleet-profiles/old-kibana/default.yml   # with sync_fleet: true
+   ```
+
+4. **Review and push:**
+
+   ```bash
+   python sync.py push --config environments/new.yml --dry-run
+   python sync.py push --config environments/new.yml
+   ```
+
+   Push creates the rules the profile enables, with their tuning, then the
+   exception lists, attached to their rules. Add `--create-missing` to create
+   the other rules as well, disabled. Fleet policies need the outputs and
+   Fleet Server hosts they reference to exist first; see
+   [Shared settings](docs/fleet.md#shared-settings).
+
+From then on, keep the new installation's profile current with
+`--update`, as below: the first push recorded it.
+
+### Keep a profile current: `--update` or `--base`
+
+Analysts change things in Kibana too: they enable or disable rules and tune
+prebuilt ones. Take those into the profile before the next push, or push
+reverts them.
+
+**Use `--update`** for the routine, once this workspace has pushed to the
+installation:
+
+1. Bring back what analysts did:
+
+   ```bash
+   python sync.py pull                # new custom rules and exception changes
+   python build_profile.py --update   # rules enabled, disabled or tuned in Kibana since the last push
+   ```
+
+   It lists the changes and asks before writing. Only those rules' lines change;
+   profile edits you haven't pushed yet stay.
+
+2. Review the diff (`git diff profiles/`), commit, and push.
+
+**Use `--base`** to rebuild the profile from Kibana's enabled state for every
+rule, keeping your defaults, match entries and tuning:
+
+```bash
+python build_profile.py --base profiles/acme.yml --overwrite
+```
+
+Rebuild when:
+
+- **No push from this workspace has recorded the installation yet**, for
+  example when you start managing an installation that was set up by hand, or
+  one that was pushed from another checkout. `--update` has nothing to compare
+  with and changes nothing.
+- **You want the profile to be exactly what Kibana runs now**, dropping profile
+  edits you haven't pushed yet.
+
+The rebuild can touch many lines, so review the diff before committing.
+Running plain `python build_profile.py` while the profile exists asks which of
+the two you want, and suggests `--update` once a push has recorded the
+installation.
