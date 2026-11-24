@@ -19,6 +19,7 @@ from detection_tooling.workspace import Workspace
 class FleetPlan:
     is_empty: bool = False
     installs: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
 
     @property
     def changes(self):
@@ -93,6 +94,29 @@ class FleetSyncTests(unittest.TestCase):
         unchanged = self.review(sync.PushPlan(fleet=fleet.FleetPlan(unchanged=3)), verbose=False)
         self.assertIn("  Fleet          0  agent and integration policies (0 new, 0 updated; 3 unchanged)", unchanged)
         self.assertNotIn("Fleet policies (", unchanged)
+
+    def test_review_lists_skipped_managed_policies_after_the_changes(self):
+        from detection_tooling import fleet
+
+        change = fleet.FleetChange("agent_policies", "update", "agent-1", "agent-1",
+                                   {"name": "Linux", "description": "new"}, {"name": "Linux", "description": "old"})
+        skipped = fleet.FleetChange("agent_policies", "update", "hosted", "hosted",
+                                    {"name": "Cloud", "description": "new"}, {"name": "Cloud", "description": "old"},
+                                    "it is managed (hosted), and Fleet refuses changes to it")
+        text = self.review(sync.PushPlan(fleet=fleet.FleetPlan(changes=[change], skipped=[skipped])), verbose=True)
+        self.assertIn("Fleet policies (1)", text)
+        self.assertIn("  Skipped (1), listed last", text)
+        self.assertLess(text.index("  Update agent policy 'Linux' [agent-1]"),
+                        text.index("  Skip agent policy 'Cloud' [hosted]"))
+        self.assertIn("      Not pushed: it is managed (hosted), and Fleet refuses changes to it.", text)
+
+        self.plan.is_empty = True
+        self.plan.skipped = [skipped]
+        self.assertEqual(self.push("--force"), 0)
+        output = self.output.getvalue()
+        self.assertIn("Nothing to push; 1 Fleet policy change(s) were skipped (see above).", output)
+        self.assertNotIn("Kibana already matches", output)
+        self.applier.assert_not_called()
 
     def test_review_and_changelog_list_installs_before_policies(self):
         from detection_tooling import fleet

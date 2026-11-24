@@ -657,6 +657,7 @@ class FleetChange:
     target_id: str
     body: dict[str, Any]
     before: dict[str, Any] | None
+    refused: str = ""  # why Fleet refuses this change, which push then skips
 
     @property
     def kind(self) -> str:
@@ -698,6 +699,7 @@ class FleetPlan:
     agent_ids: dict[str, str] = field(default_factory=dict)
     unchanged: int = 0
     installs: list[PackageInstall] = field(default_factory=list)
+    skipped: list[FleetChange] = field(default_factory=list)  # profile changes Fleet refuses
 
     @property
     def is_empty(self) -> bool:
@@ -710,6 +712,8 @@ class FleetPlan:
         text = f"agent and integration policies ({created} new, {updated} updated; {self.unchanged} unchanged)"
         if self.installs:
             text += f"; {len(self.installs)} integration(s) to install"
+        if self.skipped:
+            text += f"; {len(self.skipped)} skipped: Fleet refuses changes to managed policies"
         return text
 
     def describe_installs(self, *, color: bool = False) -> list[str]:
@@ -729,15 +733,20 @@ class FleetPlan:
         Each setting reads in push direction: Fleet's value, then the value
         push writes. Settings that may hold credentials only say that they
         change. Without ``full``, long policies list their first settings.
+        Skipped changes follow, each with the reason Fleet refuses it and the
+        settings the profile asked for.
         """
         from .diff import describe_change, describe_value
-        from .review import GREEN, YELLOW, paint
+        from .review import DIM, GREEN, YELLOW, paint
 
         lines: list[str] = []
-        for change in self.changes:
+        for change in [*self.changes, *self.skipped]:
             created = change.before is None
-            title = f"  {'Create' if created else 'Update'} {change.kind} {change.body['name']!r} [{change.target_id}]"
-            lines += ["", paint(title, GREEN if created else YELLOW, color)]
+            verb = "Skip" if change.refused else "Create" if created else "Update"
+            title = f"  {verb} {change.kind} {change.body['name']!r} [{change.target_id}]"
+            lines += ["", paint(title, DIM if change.refused else GREEN if created else YELLOW, color)]
+            if change.refused:
+                lines.append(f"      Not pushed: {change.refused}. The profile asks for:")
             settings = change.settings()
             shown = settings if full else settings[:SETTINGS_LIMIT]
             width = min(max((len(item.path) for item in shown), default=0), 48)
@@ -829,12 +838,33 @@ def _preflight_references(client: Any, changes: list[FleetChange]) -> None:
                 raise ToolError(f"Fleet profile references missing {method.replace('_', ' ')}: " + ", ".join(sorted(missing)))
 
 
+def _refusal(section: str, existing: dict[str, Any] | None, body: dict[str, Any],
+             agents: dict[str, dict[str, Any]]) -> str:
+    """Why Fleet refuses to write this policy change, or "" when it accepts it.
+
+    Fleet refuses API changes to a managed (hosted) policy, such as the
+    Elastic Cloud agent policy, and new integrations in a managed agent
+    policy; Kibana also resets a managed policy defined in kibana.yml when it
+    restarts. A policy that is only preconfigured accepts changes and keeps them.
+    """
+    if existing is not None:
+        return "it is managed (hosted), and Fleet refuses changes to it" if existing.get("is_managed") else ""
+    if section == "package_policies":
+        hosted = [agents[identifier]["name"] for identifier in body["policy_ids"]
+                  if agents.get(identifier, {}).get("is_managed")]
+        if hosted:
+            return f"agent policy {hosted[0]!r} is managed (hosted), and Fleet refuses new integrations in it"
+    return ""
+
+
 def plan_push(client: Any, profile: dict[str, Any] | Path, *, install_missing: bool = False) -> FleetPlan:
     """Resolve identities and dependencies before allowing any policy writes.
 
     A changed integration policy needs its package version installed in the
     destination. With ``install_missing``, a package that is not installed at
     all becomes a planned install; any other version mismatch is an error.
+    Changes Fleet refuses (see ``_refusal``) go to ``skipped``, for the review
+    to list; they need nothing installed.
     """
     local = load_profile(profile) if isinstance(profile, (Path, str)) else _validate(profile)
     remote_agents = client.agent_policies()
@@ -855,13 +885,17 @@ def plan_push(client: Any, profile: dict[str, Any] | Path, *, install_missing: b
         targets[(section, target_id)] = policy
         before = _editable(existing, section) if existing is not None else None
         body = merge_settings(before, desired) if before is not None else copy.deepcopy(desired)
+        refused = _refusal(section, existing, body, remote_agents) if before != body else ""
+        if refused:
+            # Listed in the review and left out of the push; it needs no secrets or namespace.
+            plan.skipped.append(FleetChange(section, "create" if before is None else "update",
+                                            policy["id"], target_id, body, before, refused))
+            return
         if _contains_marker(body):
             raise ToolError(f"Fleet policy {policy['name']!r} has a redacted secret without a destination value; supply it locally")
         if before == body:
             plan.unchanged += 1
             return
-        if existing is not None and (existing.get("is_managed") or existing.get("is_preconfigured")):
-            raise ToolError(f"Fleet policy {policy['name']!r} is managed or preconfigured and cannot be changed")
         if before is None:
             if _contains_secret(body):
                 raise ToolError(f"Fleet policy {policy['name']!r} contains redacted secrets; supply them locally before creating it")
@@ -1009,7 +1043,7 @@ def apply_plan(client: Any, plan: FleetPlan) -> bool:
                 raise ToolError("Fleet changed since review; rerun push to review the new state")
         elif existing is None or _editable(existing, change.section) != change.before:
             raise ToolError("Fleet changed since review; rerun push to review the new state")
-        if existing is not None and (existing.get("is_managed") or existing.get("is_preconfigured")):
+        if existing is not None and existing.get("is_managed"):
             raise ToolError("Fleet policy became managed since review; rerun push")
     _preflight_references(client, plan.changes)
     to_install: list[PackageInstall] = []
@@ -1053,7 +1087,7 @@ def apply_plan(client: Any, plan: FleetPlan) -> bool:
             item = getattr(client, "get_" + singular)(change.target_id)
             if _editable(item, change.section) != change.before:
                 raise ToolError("Fleet changed while applying the plan; push stopped, some changes may already be applied")
-            if item.get("is_managed") or item.get("is_preconfigured"):
+            if item.get("is_managed"):
                 raise ToolError("Fleet policy became managed while applying the plan; push stopped")
             if change.section == "package_policies" and isinstance(item.get("version"), str):
                 body["version"] = item["version"]

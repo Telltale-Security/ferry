@@ -180,7 +180,15 @@ Referenced outputs, Fleet Server hosts and agent download sources must already
 exist in the destination. Fleet policy sync does not change those shared
 settings, their defaults or credentials. Profiles containing source-specific
 IDs need their references adjusted before pushing to another environment.
-Managed and preconfigured resources cannot be silently overridden.
+Push never changes a managed (hosted) policy, such as the Elastic Cloud agent
+policy or a kibana.yml policy marked `is_managed`, and never adds an
+integration policy to a managed agent policy: Fleet refuses those changes, and
+Kibana resets a managed kibana.yml policy when it restarts. The review lists
+such changes as skipped, after the changes push makes, with what the profile
+asks for; push applies the rest. Change a managed policy where it is defined.
+To stop it being listed, remove it from the profile (that never deletes it in
+Fleet) or give it Fleet's values there. A preconfigured policy that isn't
+managed is reviewed and pushed like any other, and Kibana keeps the change.
 
 Use the existing Kibana URL, space and TLS configuration. An API key is
 optional: without one, use the interactive browser login described in

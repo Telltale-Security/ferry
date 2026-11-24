@@ -573,12 +573,56 @@ class FleetTests(unittest.TestCase):
         with self.assertRaisesRegex(ToolError, "unknown agent"):
             fleet.plan_push(FakeFleet(), profile(packages=[integration()]))
 
-    def test_managed_and_preconfigured_policies_are_read_only(self):
-        for flag in ("is_managed", "is_preconfigured"):
-            client = FakeFleet([agent(**{flag: True})])
+    def test_changes_to_managed_policies_are_skipped_and_listed(self):
+        for flags in ({"is_managed": True}, {"is_managed": True, "is_preconfigured": True}):
+            client = FakeFleet([agent(**flags)])
             self.assertTrue(fleet.plan_push(client, profile([agent()])).is_empty)
-            with self.assertRaisesRegex(ToolError, "managed or preconfigured"):
-                fleet.plan_push(client, profile([agent(description="change")]))
+            plan = fleet.plan_push(client, profile([agent(description="change")]))
+            self.assertTrue(plan.is_empty)
+            self.assertEqual(plan.unchanged, 0)
+            self.assertEqual([(change.action, change.target_id) for change in plan.skipped], [("update", "agent-1")])
+            self.assertIn("1 skipped: Fleet refuses changes to managed policies", plan.summary())
+            text = "\n".join(plan.describe())
+            self.assertIn("  Skip agent policy 'Linux' [agent-1]", text)
+            self.assertIn("Not pushed: it is managed (hosted), and Fleet refuses changes to it.", text)
+            self.assertIn("description  (not set) -> change", text)
+
+    def test_the_rest_of_the_profile_is_pushed_around_managed_policies(self):
+        managed = agent("hosted", "Elastic Cloud agent policy", is_managed=True)
+        client = FakeFleet([agent(), managed], [integration(is_managed=True)])
+        client.installed = {}  # a skipped integration policy needs nothing installed
+        plan = fleet.plan_push(client, profile(
+            [agent(description="change"), agent("hosted", "Elastic Cloud agent policy", description="change")],
+            [integration(description="change"), integration("pkg-2", "Cloud system", ["hosted"])],
+        ))
+        self.assertEqual([change.target_id for change in plan.changes], ["agent-1"])
+        self.assertEqual([(change.target_id, change.refused) for change in plan.skipped], [
+            ("hosted", "it is managed (hosted), and Fleet refuses changes to it"),
+            ("pkg-1", "it is managed (hosted), and Fleet refuses changes to it"),
+            ("pkg-2", "agent policy 'Elastic Cloud agent policy' is managed (hosted), and Fleet refuses new "
+                      "integrations in it"),
+        ])
+        self.assertEqual(plan.installs, [])
+        self.apply(client, plan)
+        self.assertEqual([(action, kind) for action, kind, _ in client.writes], [("update", "agent")])
+        self.assertEqual(client.agents["agent-1"]["description"], "change")
+        self.assertNotIn("description", client.agents["hosted"])
+
+    def test_preconfigured_policy_changes_are_reviewed_and_applied(self):
+        # Fleet accepts changes to a preconfigured policy that isn't managed and keeps them.
+        client = FakeFleet([agent(is_preconfigured=True)])
+        plan = fleet.plan_push(client, profile([agent(description="change")]))
+        self.assertEqual([(change.action, change.target_id) for change in plan.changes], [("update", "agent-1")])
+        self.apply(client, plan)
+        self.assertEqual(client.agents["agent-1"]["description"], "change")
+
+    def test_policy_that_became_managed_after_review_is_not_written(self):
+        client = FakeFleet([agent(is_preconfigured=True)])
+        plan = fleet.plan_push(client, profile([agent(description="change")]))
+        client.agents["agent-1"]["is_managed"] = True
+        with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ToolError, "became managed since review"):
+            fleet.apply_plan(client, plan)
+        self.assertEqual(client.writes, [])
 
     def test_named_setting_lists_preserve_remote_only_items(self):
         client = FakeFleet([agent(agent_features=[{"name": "a", "enabled": True}, {"name": "b", "enabled": True}],

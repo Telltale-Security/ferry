@@ -562,13 +562,18 @@ def print_plan(
         ))
         for line in plan.fleet.describe_installs(color=color):
             print(line)
-    if plan.fleet is not None and plan.fleet.changes:
+    if plan.fleet is not None and (plan.fleet.changes or plan.fleet.skipped):
         print("\n" + paint(
             f"Fleet policies ({len(plan.fleet.changes)}): push merges the Fleet profile into Fleet; "
             "local profile values win conflicts.", CYAN, color,
         ))
         print("  Per setting: Fleet's value -> the value push writes. Unrelated policies, inputs and streams"
               " stay as they are.")
+        if plan.fleet.skipped:
+            print(f"  Skipped ({len(plan.fleet.skipped)}), listed last: changes Fleet refuses because the policy is "
+                  "managed. Change such a policy where it is defined, such as kibana.yml or Elastic Cloud; to stop "
+                  "listing it, remove it from the Fleet profile (that never deletes it in Fleet) or give it "
+                  "Fleet's values there.")
         for line in plan.fleet.describe(full=full_diff, color=color):
             print(line)
         if not full_diff:
@@ -796,6 +801,8 @@ def push(config: Config, args: argparse.Namespace) -> int:
             print(f"Nothing to push; {len(plan.exceptions.skipped)} exception change(s) were skipped (see above).")
         elif plan.ml is not None and plan.ml.problems:
             print(f"Nothing to push; {len(plan.ml.problems)} machine learning job(s) can't be started (see above).")
+        elif plan.fleet is not None and plan.fleet.skipped:
+            print(f"Nothing to push; {len(plan.fleet.skipped)} Fleet policy change(s) were skipped (see above).")
         else:
             print("Kibana already matches; nothing to push.")
         return 0
