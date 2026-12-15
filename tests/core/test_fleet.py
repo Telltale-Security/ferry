@@ -273,6 +273,109 @@ class FleetTests(unittest.TestCase):
         self.assertIn("second", client.packages)
         self.assertTrue(fleet.plan_push(client, profile([agent(description="local wins")], [desired])).is_empty)
 
+    def test_plan_lists_integrations_on_profile_agent_policies_that_the_profile_does_not_list(self):
+        linux = {"name": "linux", "version": "1.0.0"}
+        client = FakeFleet(
+            [agent("dest-agent"), agent("other", "Windows"), agent("hosted", "Cloud", is_managed=True)],
+            [integration("dest-pkg", parents=["dest-agent"]),
+             integration("metrics", "linux-1", ["dest-agent"], package=linux),
+             integration("shared", "Shared", ["other", "dest-agent"]),
+             integration("windows", "Windows system", ["other"]),
+             integration("fleet-server", "fleet_server-1", ["hosted"])],
+        )
+        # Matched by name under other IDs: the profile lists 'Linux system' and agent policy 'Linux'.
+        local = profile([agent(), agent("hosted", "Cloud")], [integration("source-pkg")])
+        plan = fleet.plan_push(client, local)
+        self.assertTrue(plan.is_empty)
+        self.assertEqual(plan.unlisted, [
+            fleet.UnlistedIntegration("linux-1", "metrics", "linux", ("Linux",)),
+            fleet.UnlistedIntegration("Shared", "shared", "system", ("Linux",)),
+        ])
+        self.assertTrue(plan.summary().endswith("; 2 integration(s) not in the profile stay"))
+        self.assertEqual(plan.describe_unlisted(), [
+            "  linux integration policy 'linux-1' [metrics] on agent policy 'Linux'",
+            "  system integration policy 'Shared' [shared] on agent policy 'Linux'",
+        ])
+
+        both = fleet.plan_push(client, profile([agent(), agent("other", "Windows")], [integration("source-pkg")]))
+        self.assertEqual([(item.id, item.agent_policies) for item in both.unlisted],
+                         [("metrics", ("Linux",)), ("shared", ("Windows", "Linux")), ("windows", ("Windows",))])
+        self.assertIn("on agent policies 'Windows', 'Linux'", both.describe_unlisted()[1])
+
+        # A new agent policy has nothing in Fleet yet. An integration that names a Fleet agent policy
+        # the profile doesn't list leaves that agent policy's other integrations out of the profile's scope.
+        self.assertEqual(fleet.plan_push(client, profile([agent("new", "New")])).unlisted, [])
+        self.assertEqual(fleet.plan_push(client, profile(packages=[integration("dest-pkg", parents=["dest-agent"])])).unlisted, [])
+
+    OTHER = {"kibana": "https://other.example", "space": "default"}  # a stack the profile wasn't built from
+
+    def test_push_to_another_stack_leaves_policies_that_only_share_the_profile_ids(self):
+        # Stacks set up alike reuse fixed IDs: here the destination's metrics policy has the profile's auditd ID.
+        client = FakeFleet([agent("shared-id", "Linux metrics", is_preconfigured=True)],
+                           [integration("sys", "system-1", ["shared-id"]),
+                            integration("shared-pkg", "linux-1", ["shared-id"], package={"name": "linux", "version": "1.0.0"})])
+        client.installed["auditd_manager"] = {"version": "1.0.0"}
+        auditd = integration("shared-pkg", "auditd_manager-1", ["shared-id"],
+                             package={"name": "auditd_manager", "version": "1.0.0"})
+        local = {**profile([agent("shared-id", "auditd")], [auditd]), "source": self.SOURCE}
+        new_agent, new_package = fleet.derived_id("shared-id"), fleet.derived_id("shared-pkg")
+
+        plan = fleet.plan_push(client, local, destination=self.OTHER)
+        self.assertEqual([(change.action, change.target_id) for change in plan.changes],
+                         [("create", new_agent), ("create", new_package)])
+        self.assertEqual(plan.changes[1].body["policy_ids"], [new_agent])
+        self.assertEqual(plan.unlisted, [])  # the metrics policy isn't the profile's
+        text = "\n".join(plan.describe(full=True))
+        self.assertIn("New ID: the profile's ID belongs to Fleet's agent policy 'Linux metrics', a different policy, "
+                      "which push leaves as it is.", text)
+        self.assertIn("New ID: the profile's ID belongs to Fleet's integration policy 'linux-1'", text)
+        self.apply(client, plan)
+        self.assertEqual(client.agents["shared-id"]["name"], "Linux metrics")
+        self.assertEqual(client.packages["shared-pkg"]["name"], "linux-1")
+        self.assertEqual(client.agents[new_agent]["name"], "auditd")
+        self.assertEqual(client.packages[new_package]["policy_ids"], [new_agent])
+        self.assertTrue(fleet.plan_push(client, local, destination=self.OTHER).is_empty)
+
+        # The derived ID finds the policy again after a rename in the profile.
+        local["agent_policies"][0]["name"] = "auditd hosts"
+        plan = fleet.plan_push(client, local, destination=self.OTHER)
+        self.assertEqual([(change.action, change.target_id, change.note) for change in plan.changes],
+                         [("update", new_agent, "")])
+
+    def test_push_to_another_stack_matches_profile_ids_under_the_same_name(self):
+        # Stacks set up alike, or policies an earlier push created under the profile's IDs.
+        client = FakeFleet([agent()], [integration()])
+        local = {**profile([agent(description="edit")], [integration(description="edit")]), "source": self.SOURCE}
+        plan = fleet.plan_push(client, local, destination=self.OTHER)
+        self.assertEqual([(change.action, change.target_id) for change in plan.changes],
+                         [("update", "agent-1"), ("update", "pkg-1")])
+
+        # New policies get derived IDs; a profile without a source counts as from another stack.
+        del local["source"]
+        plan = fleet.plan_push(FakeFleet(), local, destination=self.OTHER)
+        self.assertEqual([(change.action, change.target_id, change.note) for change in plan.changes],
+                         [("create", fleet.derived_id("agent-1"), ""), ("create", fleet.derived_id("pkg-1"), "")])
+        self.assertEqual(plan.changes[1].body["policy_ids"], [fleet.derived_id("agent-1")])
+
+    def test_push_to_the_profile_stack_follows_ids_through_renames(self):
+        local = {**profile([agent(name="New name")]), "source": self.SOURCE}
+        plan = fleet.plan_push(FakeFleet([agent(name="Old name")]), local,
+                               destination={"kibana": "https://KIBANA.example/", "space": "default"})
+        self.assertEqual([(change.action, change.target_id) for change in plan.changes], [("update", "agent-1")])
+        self.assertEqual(fleet.plan_push(FakeFleet(), local, destination=self.SOURCE).changes[0].target_id, "agent-1")
+        with self.assertRaisesRegex(ToolError, "ID collision"):
+            fleet.plan_push(FakeFleet([agent()], [integration(package={"name": "linux", "version": "1.0.0"})]),
+                            {**profile([agent()], [integration()]), "source": self.SOURCE}, destination=self.SOURCE)
+
+    def test_renaming_a_policy_pushed_to_another_stack_under_the_profile_id_explains_the_stop(self):
+        client = FakeFleet([agent()], [integration()])
+        local = {**profile([agent(name="Linux servers")], [integration()]), "source": self.SOURCE}
+        with self.assertRaisesRegex(ToolError, r"Fleet's agent policy 'Linux' \[agent-1\] has the ID of the profile's "
+                                               r"'Linux servers' under another name.*rename it in Kibana to match "
+                                               r"the profile; if not, remove integration policy 'Linux system' from it"):
+            fleet.plan_push(client, local, destination=self.OTHER)
+        self.assertEqual(client.writes, [])
+
     def test_empty_local_inputs_do_not_remove_remote_inputs(self):
         client = FakeFleet([agent()], [integration()])
         self.assertTrue(fleet.plan_push(client, profile(packages=[integration(inputs=[])])).is_empty)

@@ -78,6 +78,28 @@ Integration policy names are matched within their agent policies, so multiple
 instances of the same integration remain separate. Ambiguous identities fail
 before writing.
 
+How IDs match depends on whether you push to the Kibana and space the profile
+was built from, as recorded under `source`:
+
+- **The profile's own stack:** a policy with the profile's ID is the same
+  policy, even under another name, so renaming it in the profile renames it
+  in Fleet. New policies get the profile's IDs.
+- **Another stack, or a profile without `source`:** a policy with the
+  profile's ID counts as the same policy only under the same name, and an
+  integration policy only for the same package too. Stacks set up from the
+  same `kibana.yml` reuse fixed IDs for unrelated policies, so a policy that
+  merely shares an ID is left as it is, and the review notes it under the
+  policy push creates instead. New policies get an ID derived from the
+  profile's, the same on every push, so later pushes find them again even
+  after you rename them in the profile.
+
+Policies that pushes from version 1.0.0 created in another stack carry the
+profile's IDs. They keep matching while their names agree. After renaming one
+in the profile, push stops and says so; rename it in Kibana too, then push
+again. Push also stops when such an earlier push took over a policy that only
+shared an ID, and you have renamed that policy back: remove the integration
+policy it added there, as the message says.
+
 Settings are merged recursively. A local value replaces the remote value for
 the same setting. Inputs are matched by type and policy template, and streams
 by data stream identity. If an API omits a template or stream type, a match is
@@ -129,6 +151,22 @@ values that contain a credential-like key such as `password:`, an
 generated `compiled_input` and `compiled_stream` configuration is never shown.
 Other values, such as hosts and paths, do appear in the review and in
 changelogs, so treat `changelogs/` like your Fleet profiles.
+
+When an agent policy in the profile already exists in Fleet with integration
+policies the profile doesn't list, the review names them after the policy
+changes. Push leaves them on that agent policy, next to the profile's
+integrations:
+
+```text
+Fleet integration policies not in the profile (1): the profile's agent policies keep them next to the profile's integrations.
+  Push never removes or detaches an integration. Remove one in Kibana if its agent policy should have only the profile's integrations, or add it to the Fleet profile to manage it there.
+  linux integration policy 'linux-1' [pkg-7] on agent policy 'Linux'
+```
+
+The overview counts them in the `Fleet` row. They are listed on every push,
+even when nothing else changes, until you remove them in Kibana or add them
+to the profile. Managed agent policies are left out, as push doesn't change
+them.
 
 ## Dependencies and shared settings
 

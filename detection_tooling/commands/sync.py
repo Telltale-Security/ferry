@@ -578,6 +578,15 @@ def print_plan(
             print(line)
         if not full_diff:
             print("  Use --diff to see every changed setting, line and list item.")
+    if plan.fleet is not None and plan.fleet.unlisted:
+        print("\n" + paint(
+            f"Fleet integration policies not in the profile ({len(plan.fleet.unlisted)}): the profile's agent "
+            "policies keep them next to the profile's integrations.", CYAN, color,
+        ))
+        print("  Push never removes or detaches an integration. Remove one in Kibana if its agent policy should "
+              "have only the profile's integrations, or add it to the Fleet profile to manage it there.")
+        for line in plan.fleet.describe_unlisted():
+            print(line)
     if plan.ml is not None and (plan.ml.starts or plan.ml.problems):
         print("\n" + paint(
             f"Machine learning jobs ({len(plan.ml.starts)}): push sets up and starts the jobs enabled machine "
@@ -781,7 +790,8 @@ def push(config: Config, args: argparse.Namespace) -> int:
         plan.fleet_client = fleet_client(config)
         print(f"Reading Fleet policies in {target} ...")
         plan.fleet = fleet_sync.plan_push(plan.fleet_client, profile_data,
-                                          install_missing=_install_integrations(config, args))
+                                          install_missing=_install_integrations(config, args),
+                                          destination=fleet_sync.source_of(config))
     print()
     interactive = is_interactive()
     paged = interactive and not args.force and not plan.is_empty
@@ -803,6 +813,9 @@ def push(config: Config, args: argparse.Namespace) -> int:
             print(f"Nothing to push; {len(plan.ml.problems)} machine learning job(s) can't be started (see above).")
         elif plan.fleet is not None and plan.fleet.skipped:
             print(f"Nothing to push; {len(plan.fleet.skipped)} Fleet policy change(s) were skipped (see above).")
+        elif plan.fleet is not None and plan.fleet.unlisted:
+            print(f"Nothing to push; the profile's agent policies keep {len(plan.fleet.unlisted)} integration "
+                  "policy(ies) the profile doesn't list (see above).")
         else:
             print("Kibana already matches; nothing to push.")
         return 0

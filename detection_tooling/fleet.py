@@ -11,6 +11,7 @@ import copy
 import os
 import re
 import tempfile
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -658,6 +659,7 @@ class FleetChange:
     body: dict[str, Any]
     before: dict[str, Any] | None
     refused: str = ""  # why Fleet refuses this change, which push then skips
+    note: str = ""  # shown in the review under the change, such as why a new policy gets another ID
 
     @property
     def kind(self) -> str:
@@ -693,6 +695,18 @@ class PackageInstall:
     policies: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True)
+class UnlistedIntegration:
+    """An integration policy in Fleet on one of the profile's agent policies, which the profile doesn't list.
+
+    Push never removes or detaches an integration, so it stays next to the profile's integrations.
+    """
+    name: str
+    id: str
+    package: str
+    agent_policies: tuple[str, ...]  # names of the profile's agent policies it is on
+
+
 @dataclass
 class FleetPlan:
     changes: list[FleetChange] = field(default_factory=list)
@@ -700,6 +714,7 @@ class FleetPlan:
     unchanged: int = 0
     installs: list[PackageInstall] = field(default_factory=list)
     skipped: list[FleetChange] = field(default_factory=list)  # profile changes Fleet refuses
+    unlisted: list[UnlistedIntegration] = field(default_factory=list)  # integrations push leaves in place
 
     @property
     def is_empty(self) -> bool:
@@ -714,7 +729,18 @@ class FleetPlan:
             text += f"; {len(self.installs)} integration(s) to install"
         if self.skipped:
             text += f"; {len(self.skipped)} skipped: Fleet refuses changes to managed policies"
+        if self.unlisted:
+            text += f"; {len(self.unlisted)} integration(s) not in the profile stay"
         return text
+
+    def describe_unlisted(self) -> list[str]:
+        """One line per integration push leaves on the profile's agent policies."""
+        lines = []
+        for item in self.unlisted:
+            parents = ", ".join(repr(name) for name in item.agent_policies)
+            noun = "agent policy" if len(item.agent_policies) == 1 else "agent policies"
+            lines.append(f"  {item.package} integration policy {item.name!r} [{item.id}] on {noun} {parents}")
+        return lines
 
     def describe_installs(self, *, color: bool = False) -> list[str]:
         """One line per integration package push installs."""
@@ -745,6 +771,8 @@ class FleetPlan:
             verb = "Skip" if change.refused else "Create" if created else "Update"
             title = f"  {verb} {change.kind} {change.body['name']!r} [{change.target_id}]"
             lines += ["", paint(title, DIM if change.refused else GREEN if created else YELLOW, color)]
+            if change.note:
+                lines.append(f"      {change.note}")
             if change.refused:
                 lines.append(f"      Not pushed: {change.refused}. The profile asks for:")
             settings = change.settings()
@@ -768,13 +796,40 @@ class FleetPlan:
         return lines
 
 
-def _choose_agent(local: dict[str, Any], remote: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
-    if local["id"] in remote:
-        return remote[local["id"]]
-    matches = [item for item in remote.values() if item["name"] == local["name"]]
-    if len(matches) > 1:
-        raise ToolError(f"ambiguous Fleet agent policy name: {local['name']!r}")
-    return matches[0] if matches else None
+_ID_NAMESPACE = uuid.UUID("d4fb9f22-d3ce-42df-bd97-d81acec3536f")
+
+
+def derived_id(identifier: str) -> str:
+    """The ID push creates a policy under in a stack other than its profile's source.
+
+    It is the same on every push, so later pushes find the policy again even
+    after a rename, and unrelated to the IDs that stack's own policies use.
+    """
+    return str(uuid.uuid5(_ID_NAMESPACE, identifier))
+
+
+def _match_id(section: str, local: dict[str, Any], remote: dict[str, dict[str, Any]],
+              own_stack: bool) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """The Fleet policy a profile policy's ID identifies, and a different one that only shares the ID.
+
+    In the profile's own stack, the ID identifies the policy, renamed or not.
+    In another stack, the policy push created there under the derived ID is
+    it. A policy with the profile's own ID is it only under the same name (an
+    integration also of the same package): stacks set up from the same
+    kibana.yml reuse fixed IDs for unrelated policies.
+    """
+    if own_stack:
+        return remote.get(local["id"]), None
+    found = remote.get(derived_id(local["id"]))
+    if found is not None:
+        return found, None
+    found = remote.get(local["id"])
+    if found is None:
+        return None, None
+    if found["name"] == local["name"] and (section == "agent_policies"
+                                           or found["package"]["name"] == local["package"]["name"]):
+        return found, None
+    return None, found
 
 
 def _version(installed: Any) -> str | None:
@@ -857,23 +912,45 @@ def _refusal(section: str, existing: dict[str, Any] | None, body: dict[str, Any]
     return ""
 
 
-def plan_push(client: Any, profile: dict[str, Any] | Path, *, install_missing: bool = False) -> FleetPlan:
+def plan_push(client: Any, profile: dict[str, Any] | Path, *, install_missing: bool = False,
+              destination: dict[str, str] | None = None) -> FleetPlan:
     """Resolve identities and dependencies before allowing any policy writes.
+
+    ``destination`` is the Kibana and space pushed to (see ``source_of``).
+    When it isn't the profile's ``source``, or the profile records none, push
+    matches policies as ``_match_id`` describes for another stack, and creates
+    them under ``derived_id``. Without a destination, the profile counts as
+    coming from the stack pushed to.
 
     A changed integration policy needs its package version installed in the
     destination. With ``install_missing``, a package that is not installed at
     all becomes a planned install; any other version mismatch is an error.
     Changes Fleet refuses (see ``_refusal``) go to ``skipped``, for the review
-    to list; they need nothing installed.
+    to list; they need nothing installed. Integration policies Fleet has on the
+    profile's agent policies that no profile entry matches go to ``unlisted``:
+    push leaves them in place, and the review warns about them.
     """
     local = load_profile(profile) if isinstance(profile, (Path, str)) else _validate(profile)
     remote_agents = client.agent_policies()
     remote_packages = client.package_policies()
     plan = FleetPlan()
     targets: dict[tuple[str, str], dict[str, Any]] = {}
+    source = local.get("source")
+    own_stack = destination is None or (isinstance(source, dict) and _same_source(source, destination))
 
-    def add(section: str, policy: dict[str, Any], existing: dict[str, Any] | None, desired: dict[str, Any]) -> None:
-        target_id = existing["id"] if existing is not None else policy["id"]
+    def new_id(policy: dict[str, Any]) -> str:
+        return policy["id"] if own_stack else derived_id(policy["id"])
+
+    def id_note(section: str, taken: dict[str, Any] | None) -> str:
+        if taken is None:
+            return ""
+        kind = "agent policy" if section == "agent_policies" else "integration policy"
+        return (f"New ID: the profile's ID belongs to Fleet's {kind} {taken['name']!r}, a different policy, "
+                "which push leaves as it is.")
+
+    def add(section: str, policy: dict[str, Any], existing: dict[str, Any] | None, desired: dict[str, Any],
+            note: str = "") -> None:
+        target_id = existing["id"] if existing is not None else new_id(policy)
         if (section, target_id) in targets:
             other = targets[(section, target_id)]
             destination = existing["name"] if existing is not None else policy["name"]
@@ -903,17 +980,26 @@ def plan_push(client: Any, profile: dict[str, Any] | Path, *, install_missing: b
                 pass  # Fleet accepts empty integration namespace to inherit its parent.
             else:
                 _text(body.get("namespace"), "new policy namespace")
-        plan.changes.append(FleetChange(section, "create" if before is None else "update", policy["id"], target_id, body, before))
+        plan.changes.append(FleetChange(section, "create" if before is None else "update", policy["id"], target_id,
+                                        body, before, note=note if before is None else ""))
 
+    taken_agents: dict[str, dict[str, Any]] = {}  # Fleet agent policy ID -> the profile's, which only shares it
     for policy in local["agent_policies"]:
-        existing = _choose_agent(policy, remote_agents)
-        destination = existing["id"] if existing is not None else policy["id"]
-        plan.agent_ids[policy["id"]] = destination
+        existing, taken = _match_id("agent_policies", policy, remote_agents, own_stack)
+        if taken is not None:
+            taken_agents[taken["id"]] = policy
+        if existing is None:
+            matches = [item for item in remote_agents.values() if item["name"] == policy["name"]]
+            if len(matches) > 1:
+                raise ToolError(f"ambiguous Fleet agent policy name: {policy['name']!r}")
+            existing = matches[0] if matches else None
+        target_id = existing["id"] if existing is not None else new_id(policy)
+        plan.agent_ids[policy["id"]] = target_id
         desired = _editable(policy, "agent_policies")
-        collisions = [item for item in remote_agents.values() if item["name"] == policy["name"] and item["id"] != destination]
+        collisions = [item for item in remote_agents.values() if item["name"] == policy["name"] and item["id"] != target_id]
         if collisions:
             raise ToolError(f"Fleet agent policy name already belongs to another policy: {policy['name']!r}")
-        add("agent_policies", policy, existing, desired)
+        add("agent_policies", policy, existing, desired, id_note("agent_policies", taken))
 
     installed = client.installed_packages() if local["package_policies"] else {}
     missing: dict[tuple[str, str], str] = {}
@@ -929,7 +1015,7 @@ def plan_push(client: Any, profile: dict[str, Any] | Path, *, install_missing: b
             else:
                 raise ToolError(f"Fleet integration policy {policy['name']!r} references an unknown agent policy")
         desired["policy_ids"] = list(dict.fromkeys(mapped))
-        existing = remote_packages.get(policy["id"])
+        existing, taken = _match_id("package_policies", policy, remote_packages, own_stack)
         candidates = [item for item in remote_packages.values() if item["name"] == policy["name"]
                       and item.get("package", {}).get("name") == desired["package"]["name"]
                       and set(_members(item)) & set(mapped)]
@@ -937,7 +1023,20 @@ def plan_push(client: Any, profile: dict[str, Any] | Path, *, install_missing: b
             if existing.get("package", {}).get("name") != desired["package"]["name"]:
                 raise ToolError(f"Fleet integration ID collision for {policy['name']!r}")
             if not set(_members(existing)) & set(mapped):
-                raise ToolError(f"Fleet integration ID {policy['id']!r} belongs to a different agent policy")
+                message = f"Fleet integration ID {existing['id']!r} belongs to a different agent policy"
+                for identifier in _members(existing):
+                    if identifier in taken_agents:
+                        # A policy an earlier push created here under the profile's ID, renamed since, or one
+                        # an earlier push took over by ID and added this integration to.
+                        message += (
+                            f": Fleet's agent policy {remote_agents[identifier]['name']!r} [{identifier}] has the ID "
+                            f"of the profile's {taken_agents[identifier]['name']!r} under another name, so push treats "
+                            "them as different policies. If they are the same policy, rename it in Kibana to match "
+                            f"the profile; if not, remove integration policy {existing['name']!r} from it in Kibana. "
+                            "Then push again"
+                        )
+                        break
+                raise ToolError(message)
         elif len(candidates) > 1:
             raise ToolError(f"ambiguous Fleet integration policy name and parent: {policy['name']!r}")
         elif candidates:
@@ -947,12 +1046,22 @@ def plan_push(client: Any, profile: dict[str, Any] | Path, *, install_missing: b
         if existing is not None and any(item["name"] == policy["name"] and item["id"] != existing["id"] for item in remote_packages.values()):
             raise ToolError(f"Fleet integration name already belongs to another policy: {policy['name']!r}")
         previous_count = len(plan.changes)
-        add("package_policies", policy, existing, desired)
+        add("package_policies", policy, existing, desired, id_note("package_policies", taken))
         package = desired["package"]
         if len(plan.changes) != previous_count and _version(installed.get(package["name"])) != package["version"]:
             key = (package["name"], package["version"])
             missing[key] = _installed_state(installed.get(package["name"]))
             needed_by.setdefault(key, []).append(policy["name"])
+    # Push never removes or detaches an integration, so an agent policy the
+    # profile lists keeps the integrations Fleet already has on it. A managed
+    # agent policy is left out: push doesn't change it at all.
+    listed = {target for section, target in targets if section == "package_policies"}
+    parents = {identifier for identifier in plan.agent_ids.values()
+               if identifier in remote_agents and not remote_agents[identifier].get("is_managed")}
+    for item in sorted(remote_packages.values(), key=lambda item: (item["name"].lower(), item["id"])):
+        names = tuple(remote_agents[identifier]["name"] for identifier in _members(item) if identifier in parents)
+        if names and item["id"] not in listed:
+            plan.unlisted.append(UnlistedIntegration(item["name"], item["id"], item["package"]["name"], names))
     blocking = {key: state for key, state in missing.items() if not install_missing or state != "not installed"}
     if blocking:
         # Every problem at once, not one per push attempt.

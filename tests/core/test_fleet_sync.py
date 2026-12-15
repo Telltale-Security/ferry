@@ -20,6 +20,7 @@ class FleetPlan:
     is_empty: bool = False
     installs: list = field(default_factory=list)
     skipped: list = field(default_factory=list)
+    unlisted: list = field(default_factory=list)
 
     @property
     def changes(self):
@@ -33,6 +34,9 @@ class FleetPlan:
 
     def describe_installs(self, *, color=False):
         return [f"  Install integration {item}" for item in self.installs]
+
+    def describe_unlisted(self):
+        return [f"  integration policy {item}" for item in self.unlisted]
 
 
 class FleetSyncTests(unittest.TestCase):
@@ -118,6 +122,31 @@ class FleetSyncTests(unittest.TestCase):
         self.assertNotIn("Kibana already matches", output)
         self.applier.assert_not_called()
 
+    def test_review_warns_about_integrations_the_profile_does_not_list(self):
+        from detection_tooling import fleet
+
+        change = fleet.FleetChange("package_policies", "create", "pkg-1", "pkg-1", {"name": "auditd_manager-1"}, None)
+        unlisted = [fleet.UnlistedIntegration("linux-1", "metrics", "linux", ("Linux",))]
+        text = self.review(sync.PushPlan(fleet=fleet.FleetPlan(changes=[change], unlisted=unlisted)), verbose=False)
+        self.assertIn("  Fleet          1  agent and integration policies (1 new, 0 updated; 0 unchanged); "
+                      "1 integration(s) not in the profile stay", text)
+        self.assertIn("Fleet integration policies not in the profile (1)", text)
+        self.assertIn("  Push never removes or detaches an integration.", text)
+        self.assertIn("  linux integration policy 'linux-1' [metrics] on agent policy 'Linux'", text)
+        self.assertLess(text.index("Fleet policies (1)"), text.index("Fleet integration policies not in the profile"))
+        self.assertNotIn("not in the profile (",
+                         self.review(sync.PushPlan(fleet=fleet.FleetPlan(changes=[change])), verbose=False))
+
+        self.plan.is_empty = True
+        self.plan.unlisted = ["linux-1"]
+        self.assertEqual(self.push("--force"), 0)
+        output = self.output.getvalue()
+        self.assertIn("Fleet integration policies not in the profile (1)", output)
+        self.assertIn("Nothing to push; the profile's agent policies keep 1 integration policy(ies) "
+                      "the profile doesn't list (see above).", output)
+        self.assertNotIn("Kibana already matches", output)
+        self.applier.assert_not_called()
+
     def test_review_and_changelog_list_installs_before_policies(self):
         from detection_tooling import fleet
 
@@ -153,6 +182,12 @@ class FleetSyncTests(unittest.TestCase):
             with self.subTest(arguments=arguments, configured=config.install_integrations):
                 self.assertEqual(self.push("--dry-run", *arguments, config=config), 0)
                 self.assertIs(self.planner.call_args.kwargs["install_missing"], expected)
+
+    def test_fleet_plan_knows_the_stack_it_pushes_to(self):
+        config = replace(self.config, kibana_space="lab")
+        self.assertEqual(self.push("--dry-run", config=config), 0)
+        self.assertEqual(self.planner.call_args.kwargs["destination"],
+                         {"kibana": "https://kibana.example", "space": "lab"})
 
     def test_default_disabled_empty_rule_push_makes_no_fleet_requests(self):
         self.rule_loader.side_effect = None

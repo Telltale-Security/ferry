@@ -6,6 +6,25 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 
 ## Unreleased
 
+### Added
+
+- The push review lists the integration policies Fleet has on the profile's
+  agent policies that the Fleet profile doesn't list. Push never removes or
+  detaches them, so those agent policies keep them next to the profile's
+  integrations. The overview counts them, and they are listed even when
+  nothing else changes.
+
+### Fixed
+
+- Pushing a Fleet profile to a stack other than the one it was built from
+  took over a destination policy that had the same ID under another name,
+  such as a policy from a `kibana.yml` both stacks share: push renamed it and
+  added the profile's integrations next to its own. In another stack, a
+  policy with the profile's ID now matches only under the same name (an
+  integration policy also only for the same package). Push creates new
+  policies there under an ID derived from the profile's, so later pushes find
+  them again after a rename. See [Complementary push](docs/fleet.md#complementary-push).
+
 ## 1.0.0 - 2026-11-23
 
 ### Added
