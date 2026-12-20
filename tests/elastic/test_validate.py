@@ -13,11 +13,11 @@ import yaml
 
 import sync
 import validate
-from detection_tooling import cli, config as config_module
-from detection_tooling.workspace import Workspace
+from ferry_rules import cli, config as config_module
+from ferry_rules.workspace import Workspace
 from tests.elastic import ELASTIC_CHECKOUT
-from detection_tooling.rules import load_rules
-from detection_tooling import telemetry_cache, telemetry_report
+from ferry_rules.rules import load_rules
+from ferry_rules import telemetry_cache, telemetry_report
 
 from tests.core.test_telemetry import FakeElasticsearch
 

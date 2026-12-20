@@ -5,8 +5,8 @@ import unittest
 from copy import deepcopy
 from unittest.mock import patch
 
-from detection_tooling.telemetry import TelemetryStats, validate_telemetry
-from detection_tooling.telemetry_report import print_disabled_rule_warnings
+from ferry_rules.telemetry import TelemetryStats, validate_telemetry
+from ferry_rules.telemetry_report import print_disabled_rule_warnings
 
 
 class FakeElasticsearch:

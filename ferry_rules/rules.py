@@ -28,7 +28,7 @@ from typing import Any
 
 from . import TOOL_ROOT, ToolError, elastic_library, use_elastic_library
 
-_LOG = logging.getLogger("detection_tooling")
+_LOG = logging.getLogger("ferry_rules")
 
 CACHE_DIR = TOOL_ROOT / ".cache" / "rules"
 CACHE_FORMAT = 1

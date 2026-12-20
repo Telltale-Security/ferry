@@ -1,6 +1,6 @@
 # Releases and compatibility
 
-The package version lives in `detection_tooling.__version__`; `pyproject.toml`
+The package version lives in `ferry_rules.__version__`; `pyproject.toml`
 reads that value when building the wheel and source distribution. Release tags
 have the form `vMAJOR.MINOR.PATCH`, such as `v0.1.0`.
 
@@ -81,22 +81,23 @@ are not overwritten automatically.
 Install from Git at a published tag:
 
 ```bash
-python -m pip install 'detection-tooling @ git+https://github.com/Telltale-Security/ferry.git@v1.0.0'
+python -m pip install 'ferry-rules @ git+https://github.com/Telltale-Security/ferry.git@v2.0.0'
 ```
 
 For CLI use, request the extra:
 
 ```bash
-python -m pip install 'detection-tooling[cli] @ git+https://github.com/Telltale-Security/ferry.git@v1.0.0'
+python -m pip install 'ferry-rules[cli] @ git+https://github.com/Telltale-Security/ferry.git@v2.0.0'
 ```
 
 Or download the wheel attached to a published release and install it locally:
 
 ```bash
-python -m pip install ./detection_tooling-1.0.0-py3-none-any.whl
+python -m pip install ./ferry_rules-2.0.0-py3-none-any.whl
 ```
 
-The tag and filenames above identify version `1.0.0`; use them only after
+The tag and filenames above identify version `2.0.0`, the first release under
+the name Ferry; use them only after
 that release has been published successfully. A wheel contains the library and
 commands, not the per-version Elastic checkout or workspace settings.
 

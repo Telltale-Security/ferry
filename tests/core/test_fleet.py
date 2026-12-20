@@ -12,10 +12,10 @@ from unittest.mock import patch
 
 import yaml
 
-from detection_tooling import ToolError
-from detection_tooling import fleet
-from detection_tooling.connection import ConnectionFailed
-from detection_tooling.workspace import Workspace
+from ferry_rules import ToolError
+from ferry_rules import fleet
+from ferry_rules.connection import ConnectionFailed
+from ferry_rules.workspace import Workspace
 
 
 def agent(identifier="agent-1", name="Linux", **settings):

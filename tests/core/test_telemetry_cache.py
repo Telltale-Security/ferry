@@ -6,9 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from detection_tooling import telemetry_cache
-from detection_tooling.telemetry import TelemetryStats, validate_telemetry
-from detection_tooling.telemetry_cache import MappingCache
+from ferry_rules import telemetry_cache
+from ferry_rules.telemetry import TelemetryStats, validate_telemetry
+from ferry_rules.telemetry_cache import MappingCache
 from tests.core import test_telemetry
 from tests.core.test_telemetry import FakeElasticsearch
 
@@ -95,7 +95,7 @@ class MappingCacheTests(unittest.TestCase):
         self.assertIsNone(self.cache().get(("logs-*",), ["event.action"]))
         with patch.object(telemetry_cache.os, "replace", side_effect=OSError("read only")):
             output = io.StringIO()
-            with self.assertLogs("detection_tooling", level="WARNING") as logs, contextlib.redirect_stderr(output):
+            with self.assertLogs("ferry_rules", level="WARNING") as logs, contextlib.redirect_stderr(output):
                 checks = validate_telemetry([test_telemetry.TelemetryValidationTests.rule()], FakeElasticsearch(), mapping_cache=self.cache(refresh=True))
         self.assertEqual(checks[0].status, "available")
         self.assertEqual(output.getvalue(), "")

@@ -177,7 +177,7 @@ class BrowserSession(requests.Session):
         params = {"page": 1, "perPage" if family == "fleet" else "per_page": 1}
         try:
             response = super().request("GET", self.space_url + path, params=params,
-                                       headers={"kbn-xsrf": "detection-tooling"},
+                                       headers={"kbn-xsrf": "ferry"},
                                        timeout=10, allow_redirects=False)
         except requests.RequestException as exc:
             raise ConnectionFailed(
@@ -205,7 +205,7 @@ class BrowserSession(requests.Session):
         try:
             from playwright.sync_api import sync_playwright
         except ImportError:
-            raise AuthenticationFailed("browser login needs Playwright; install detection-tooling[cli] or use a new airgap.py bundle") from None
+            raise AuthenticationFailed("browser login needs Playwright; install ferry-rules[cli] or use a new airgap.py bundle") from None
         if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
             raise AuthenticationFailed("interactive login needs a graphical desktop; run this command there or set an Elastic API key")
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)

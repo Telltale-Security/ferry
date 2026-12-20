@@ -6,6 +6,19 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 
 ## Unreleased
 
+### Changed
+
+- The project is now called Ferry and is released under the MIT License. This
+  breaks existing installs and imports:
+  - the distribution is `ferry-rules` (was `detection-tooling`);
+  - the Python package is `ferry_rules` (was `detection_tooling`), and the
+    library logger is renamed to match;
+  - the console command is `ferry` (was `detection-tooling`);
+  - the workspace environment variable is `FERRY_HOME` (was
+    `DETECTION_TOOLING_HOME`);
+  - air-gapped bundles are named `ferry-<date>-<time>.tar.gz` and unpack into
+    `ferry/`.
+
 ### Added
 
 - The push review lists the integration policies Fleet has on the profile's

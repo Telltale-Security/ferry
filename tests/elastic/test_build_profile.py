@@ -15,13 +15,13 @@ import requests
 import yaml
 
 import build_profile
-from detection_tooling import ToolError, cli, config as config_module
-from detection_tooling.client import KibanaClient
-from detection_tooling.connection import ElasticConnection
-from detection_tooling.workspace import Workspace
+from ferry_rules import ToolError, cli, config as config_module
+from ferry_rules.client import KibanaClient
+from ferry_rules.connection import ElasticConnection
+from ferry_rules.workspace import Workspace
 from tests.elastic import ELASTIC_CHECKOUT
-from detection_tooling.profiles import ProfileError, apply_profile, load_profile
-from detection_tooling.rules import LocalRule
+from ferry_rules.profiles import ProfileError, apply_profile, load_profile
+from ferry_rules.rules import LocalRule
 
 
 class BuildProfileCommandTests(unittest.TestCase):
@@ -173,7 +173,7 @@ class BuildProfileCommandTests(unittest.TestCase):
             for index in range(20)
         ]
         invalid_matches = [{"where": {"tags_contain_all": ["OS: Windows"]}, "set": {"enabled": False}}]
-        with patch("detection_tooling.grouping.group_rule_states", return_value=(None, invalid_matches, {})):
+        with patch("ferry_rules.grouping.group_rule_states", return_value=(None, invalid_matches, {})):
             with self.assertRaisesRegex(ToolError, "grouping changed effective rule"):
                 self.run_command("--overwrite", rules=remote_rules)
         self.assertEqual(self.output.read_bytes(), original)

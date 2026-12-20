@@ -9,13 +9,13 @@ import time
 import warnings
 from collections.abc import Sequence
 
-from detection_tooling import ToolError
-from detection_tooling.cli import add_common_arguments, load, read_connection, resolve_cli_path, run, selected_profile
-from detection_tooling.config import Config
-from detection_tooling.client import elasticsearch_client, fetch_enabled_rules, kibana_client
-from detection_tooling.elastic import kibana_target
-from detection_tooling.profiles import apply_profile, is_enabled
-from detection_tooling.rules import describe_load, load_rule_files, load_rules, payloads, print_sources
+from ferry_rules import ToolError
+from ferry_rules.cli import add_common_arguments, load, read_connection, resolve_cli_path, run, selected_profile
+from ferry_rules.config import Config
+from ferry_rules.client import elasticsearch_client, fetch_enabled_rules, kibana_client
+from ferry_rules.elastic import kibana_target
+from ferry_rules.profiles import apply_profile, is_enabled
+from ferry_rules.rules import describe_load, load_rule_files, load_rules, payloads, print_sources
 
 
 def _nonnegative_int(value: str) -> int:
@@ -126,9 +126,9 @@ def check_telemetry(config: Config, args: argparse.Namespace) -> int:
 
 
 def _check_telemetry(config: Config, args: argparse.Namespace) -> int:
-    from detection_tooling.telemetry import TelemetrySettings, TelemetryStats, validate_telemetry
-    from detection_tooling.telemetry_cache import MappingCache
-    from detection_tooling.telemetry_report import present_telemetry_report
+    from ferry_rules.telemetry import TelemetrySettings, TelemetryStats, validate_telemetry
+    from ferry_rules.telemetry_cache import MappingCache
+    from ferry_rules.telemetry_report import present_telemetry_report
 
     # This command searches Elasticsearch directly. Check before starting a
     # Kibana browser login that would not authenticate those searches.

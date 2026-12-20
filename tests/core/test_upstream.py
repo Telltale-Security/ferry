@@ -14,11 +14,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 import sync
-from detection_tooling import ELASTIC_ROOT, UPSTREAM_LOCK, ToolError, cli, upstream
-from detection_tooling import config as config_module
-from detection_tooling.config import UpstreamConfig, load_config
-from detection_tooling.upstream import publish, pull
-from detection_tooling.workspace import Workspace
+from ferry_rules import ELASTIC_ROOT, UPSTREAM_LOCK, ToolError, cli, upstream
+from ferry_rules import config as config_module
+from ferry_rules.config import UpstreamConfig, load_config
+from ferry_rules.upstream import publish, pull
+from ferry_rules.workspace import Workspace
 
 
 class UpstreamConfigTests(unittest.TestCase):

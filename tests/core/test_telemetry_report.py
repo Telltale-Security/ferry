@@ -7,10 +7,10 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from detection_tooling import ToolError
-from detection_tooling.config import Config
-from detection_tooling import telemetry_report
-from detection_tooling.telemetry import FieldTelemetryCheck, RuleTelemetryCheck
+from ferry_rules import ToolError
+from ferry_rules.config import Config
+from ferry_rules import telemetry_report
+from ferry_rules.telemetry import FieldTelemetryCheck, RuleTelemetryCheck
 
 
 class TerminalOutput(io.StringIO):

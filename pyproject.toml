@@ -3,7 +3,7 @@ requires = ["setuptools>=77", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "detection-tooling"
+name = "ferry-rules"
 dynamic = ["version"]
 description = "Manage Kibana detection rules and validate their telemetry"
 readme = "README.md"
@@ -16,13 +16,13 @@ dependencies = ["PyYAML", "requests"]
 cli = ["python-dotenv", "packaging", "playwright>=1.49,<2"]
 
 [project.scripts]
-detection-tooling = "detection_tooling.cli:entrypoint"
+ferry = "ferry_rules.cli:entrypoint"
 
 [tool.setuptools.dynamic]
-version = {attr = "detection_tooling.__version__"}
+version = {attr = "ferry_rules.__version__"}
 
 [tool.setuptools.packages.find]
-include = ["detection_tooling*"]
+include = ["ferry_rules*"]
 
 [tool.setuptools.package-data]
-detection_tooling = ["py.typed"]
+ferry_rules = ["py.typed"]

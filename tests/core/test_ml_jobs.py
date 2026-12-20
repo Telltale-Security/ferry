@@ -6,9 +6,9 @@ import io
 import unittest
 from unittest.mock import patch
 
-from detection_tooling import ToolError, ml_jobs
-from detection_tooling.connection import ConnectionFailed, ElasticConnection
-from detection_tooling.ml_client import INTERNAL_HEADERS, MlClient
+from ferry_rules import ToolError, ml_jobs
+from ferry_rules.connection import ConnectionFailed, ElasticConnection
+from ferry_rules.ml_client import INTERNAL_HEADERS, MlClient
 
 
 def ml_rule(name, *jobs, enabled=True, related=("endpoint",)):
@@ -178,7 +178,7 @@ class ApplyTests(unittest.TestCase):
             raise ConnectionFailed("Kibana request failed (HTTP 503)")
 
         client.install_package = fail
-        with patch("detection_tooling.fleet.INSTALL_POLL", 0):
+        with patch("ferry_rules.fleet.INSTALL_POLL", 0):
             ok, output = self.apply(client, plan)
         self.assertFalse(ok)
         self.assertIn("could not install Fleet integration pad 2.4.1", output)

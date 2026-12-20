@@ -82,7 +82,7 @@ class _ReadClient:
         if self.connection.api_key:
             headers["Authorization"] = f"ApiKey {self.connection.api_key}"
         if self.service == "Kibana":
-            headers["kbn-xsrf"] = "detection-tooling"
+            headers["kbn-xsrf"] = "ferry"
         headers.update(kwargs.pop("headers", {}))
         request = session.request if session is not None else requests.request
         response = None

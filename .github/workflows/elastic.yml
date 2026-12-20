@@ -31,8 +31,8 @@ jobs:
           python - <<'PY'
           import subprocess
           import sys
-          from detection_tooling import config as config_module, upstream
-          from detection_tooling.config import UpstreamConfig
+          from ferry_rules import config as config_module, upstream
+          from ferry_rules.config import UpstreamConfig
 
           config = UpstreamConfig()
           pins = upstream.read_lock(config.elastic_lock)

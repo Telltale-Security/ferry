@@ -12,10 +12,10 @@ from unittest.mock import patch
 
 import requests
 
-from detection_tooling import ToolError
-from detection_tooling import client
-from detection_tooling.client import ElasticsearchClient, KibanaClient
-from detection_tooling.connection import (
+from ferry_rules import ToolError
+from ferry_rules import client
+from ferry_rules.client import ElasticsearchClient, KibanaClient
+from ferry_rules.connection import (
     AuthenticationFailed, ConnectionFailed, ElasticConnection, IncompleteResponse,
     PermissionDenied, TLSFailure, decode_cloud_id,
 )
@@ -261,7 +261,7 @@ class HttpFailureTests(unittest.TestCase):
         KibanaClient(connection(timeout=5.5, ca_certs=Path("/tmp/private-ca.pem")), session=session).fetch_rules()
         kwargs = session.calls[0][2]
         self.assertEqual(kwargs["headers"]["Authorization"], "ApiKey secret-key")
-        self.assertEqual(kwargs["headers"]["kbn-xsrf"], "detection-tooling")
+        self.assertEqual(kwargs["headers"]["kbn-xsrf"], "ferry")
         self.assertEqual((kwargs["timeout"], kwargs["verify"], kwargs["allow_redirects"]),
                          (5.5, "/tmp/private-ca.pem", False))
         session = Session(page())
@@ -358,8 +358,8 @@ class ElasticsearchTests(unittest.TestCase):
                 getattr(ElasticsearchClient(connection(), session=Session(Response(body))), method)(**kwargs)
 
     def test_multi_search_failure_does_not_persist_or_print_echoed_credentials(self):
-        from detection_tooling.telemetry import validate_telemetry
-        from detection_tooling.telemetry_report import print_report
+        from ferry_rules.telemetry import validate_telemetry
+        from ferry_rules.telemetry_report import print_report
 
         secret = "release-review-secret"
         for error in ({"reason": "echoed ApiKey " + secret}, "echoed " + secret):
@@ -382,7 +382,7 @@ class ElasticsearchTests(unittest.TestCase):
             self.assertNotIn("echoed", output.getvalue())
 
     def test_real_telemetry_validator_uses_the_lightweight_http_client(self):
-        from detection_tooling.telemetry import validate_telemetry
+        from ferry_rules.telemetry import validate_telemetry
 
         session = Session(
             Response({"fields": {"process.name": {"keyword": {}}}}),

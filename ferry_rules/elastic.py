@@ -16,7 +16,7 @@ from .config import Config
 BATCH_SIZE = 100
 # Larger pages make reading every rule faster (5.8s -> 3.5s for 2,165 rules).
 FIND_PAGE_SIZE = 1000
-logger = logging.getLogger("detection_tooling")
+logger = logging.getLogger("ferry_rules")
 
 
 def _chunks(items: Sequence[Any], size: int = BATCH_SIZE) -> Iterator[Sequence[Any]]:

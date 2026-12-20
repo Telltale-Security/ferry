@@ -15,12 +15,12 @@ from .profiles import Profile, ProfileError, load_profile
 from .upstream import check_requirements, ensure_checkout
 from .workspace import Workspace
 
-_ACTIVE_WORKSPACE: ContextVar[Workspace | None] = ContextVar("detection_tooling_workspace", default=None)
+_ACTIVE_WORKSPACE: ContextVar[Workspace | None] = ContextVar("ferry_rules_workspace", default=None)
 
 
 def add_workspace_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--workspace", metavar="PATH",
-                        help="runtime data root (else DETECTION_TOOLING_HOME, the checkout or current directory)")
+                        help="runtime data root (else FERRY_HOME, the checkout or current directory)")
 
 
 def workspace_for(args: argparse.Namespace) -> Workspace:
@@ -100,13 +100,13 @@ def _workspace_options(argv: Sequence[str]) -> tuple[list[str], str | None]:
 def console_main(argv: Sequence[str] | None = None) -> int:
     """Dispatch without importing commands or their optional dependencies up front."""
     arguments = list(sys.argv[1:] if argv is None else argv)
-    parser = argparse.ArgumentParser(prog="detection-tooling")
+    parser = argparse.ArgumentParser(prog="ferry")
     add_workspace_argument(parser)
     parser.add_argument("--version", action="version", version=__version__)
     parser.add_argument("command", choices=("build-profile", "sync", "validate", "airgap"))
     parser.add_argument("arguments", nargs=argparse.REMAINDER, help=argparse.SUPPRESS)
     args = parser.parse_args(arguments)
-    command = import_module(f"detection_tooling.commands.{args.command.replace('-', '_')}")
+    command = import_module(f"ferry_rules.commands.{args.command.replace('-', '_')}")
     if args.command == "airgap":
         return command.main(["--workspace", str(workspace_for(args).root), *args.arguments])
     return command.main(args.arguments)
@@ -121,7 +121,7 @@ def run(main: Callable[[Sequence[str] | None], int | None], argv: Sequence[str] 
         try:
             import dotenv
         except ImportError:
-            raise ToolError("CLI dependencies are missing; install detection-tooling[cli]") from None
+            raise ToolError("CLI dependencies are missing; install ferry-rules[cli]") from None
         dotenv.load_dotenv(workspace.root / ".env")
         code = main(arguments)
     except (ToolError, ProfileError) as exc:

@@ -10,9 +10,9 @@ import yaml
 
 import build_profile
 import sync
-from detection_tooling import ToolError, rule_settings
-from detection_tooling.elastic import BulkResult, ImportResult
-from detection_tooling.rules import load_rules
+from ferry_rules import ToolError, rule_settings
+from ferry_rules.elastic import BulkResult, ImportResult
+from ferry_rules.rules import load_rules
 from tests.elastic import ELASTIC_CHECKOUT
 from tests.elastic.test_validate import CommandTestCase
 

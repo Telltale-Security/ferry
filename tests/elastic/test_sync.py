@@ -11,10 +11,10 @@ import yaml
 
 import sync
 from tests.elastic import isolate_cli
-from detection_tooling import ToolError, config as config_module
-from detection_tooling.config import Config
-from detection_tooling.elastic import BulkResult, ImportResult
-from detection_tooling.rules import LocalRule
+from ferry_rules import ToolError, config as config_module
+from ferry_rules.config import Config
+from ferry_rules.elastic import BulkResult, ImportResult
+from ferry_rules.rules import LocalRule
 
 
 def local_rule(rule_id, *, tags=("OS: Linux",), query="process where true", **extra):

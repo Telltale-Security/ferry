@@ -13,17 +13,17 @@ from unittest.mock import MagicMock, Mock, patch
 
 import requests
 
-from detection_tooling import ToolError
-from detection_tooling.browser_auth import (
+from ferry_rules import ToolError
+from ferry_rules.browser_auth import (
     BrowserOptions, BrowserSession, ProxyAwareSession, browser_session,
     chromium_executable, close_browser_sessions, kibana_session,
 )
-from detection_tooling.cli import run
-from detection_tooling.client import ElasticsearchClient, KibanaClient
-from detection_tooling.config import Config, load_config
-from detection_tooling.connection import AuthenticationFailed, ElasticConnection, PermissionDenied
-from detection_tooling.fleet_client import fleet_client
-from detection_tooling.workspace import Workspace
+from ferry_rules.cli import run
+from ferry_rules.client import ElasticsearchClient, KibanaClient
+from ferry_rules.config import Config, load_config
+from ferry_rules.connection import AuthenticationFailed, ElasticConnection, PermissionDenied
+from ferry_rules.fleet_client import fleet_client
+from ferry_rules.workspace import Workspace
 
 
 def response(status=200, body=None, headers=None, text=None):
@@ -204,7 +204,7 @@ class BrowserAuthenticationTests(unittest.TestCase):
         self.addCleanup(session.close)
         for status in (200, 401, 403):
             with self.subTest(status=status), patch.object(requests.Session, "request", return_value=response(status)) as raw, \
-                    patch("detection_tooling.browser_auth.browser_session") as browser:
+                    patch("ferry_rules.browser_auth.browser_session") as browser:
                 self.assertEqual(session.request("GET", self.url).status_code, status)
             browser.assert_not_called()
             raw.assert_called_once()
@@ -216,7 +216,7 @@ class BrowserAuthenticationTests(unittest.TestCase):
         browser.request.return_value = response()
         with patch.object(requests.Session, "request", return_value=response(302, headers={
                 "Location": "https://sso.example/realms/acme/protocol/openid-connect/auth"})), \
-                patch("detection_tooling.browser_auth.browser_session", return_value=browser), \
+                patch("ferry_rules.browser_auth.browser_session", return_value=browser), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             session.request("GET", self.url, headers={"Authorization": "ApiKey secret-key", "kbn-xsrf": "test"})
         headers = browser.request.call_args.kwargs["headers"]
@@ -230,7 +230,7 @@ class BrowserAuthenticationTests(unittest.TestCase):
         browser = Mock()
         with patch.object(requests.Session, "request", return_value=response(200, text="<html>login</html>",
                 headers={"Content-Type": "text/html"})), \
-                patch("detection_tooling.browser_auth.browser_session", return_value=browser), \
+                patch("ferry_rules.browser_auth.browser_session", return_value=browser), \
                 contextlib.redirect_stdout(io.StringIO()):
             session.request("GET", self.url)
         browser.request.assert_called_once()
@@ -239,7 +239,7 @@ class BrowserAuthenticationTests(unittest.TestCase):
         session = ProxyAwareSession(replace(self.connection, api_key="secret-key"))
         browser = Mock()
         with patch.object(requests.Session, "request", return_value=response(302, headers={"Location": "/oauth2/start"})) as raw, \
-                patch("detection_tooling.browser_auth.browser_session", return_value=browser), \
+                patch("ferry_rules.browser_auth.browser_session", return_value=browser), \
                 contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(AuthenticationFailed, "not repeated"):
             session.request("PUT", self.url, json={"enabled": True})
         raw.assert_called_once()
@@ -249,7 +249,7 @@ class BrowserAuthenticationTests(unittest.TestCase):
     def test_non_login_redirect_does_not_start_browser(self):
         session = ProxyAwareSession(replace(self.connection, api_key="secret-key"))
         with patch.object(requests.Session, "request", return_value=response(301, headers={"Location": "/new-base"})), \
-                patch("detection_tooling.browser_auth.browser_session") as browser:
+                patch("ferry_rules.browser_auth.browser_session") as browser:
             self.assertEqual(session.request("GET", self.url).status_code, 301)
         browser.assert_not_called()
 
@@ -258,7 +258,7 @@ class BrowserAuthenticationTests(unittest.TestCase):
         session.request.side_effect = [response(body={"data": [], "total": 0}), response(body={"items": [], "total": 0})]
         config = Config(workspace=Workspace(self.root), kibana_url=self.connection.kibana_url, kibana_space="blue")
         with patch.dict(os.environ, {}, clear=True), \
-                patch("detection_tooling.browser_auth.kibana_session", return_value=session) as factory:
+                patch("ferry_rules.browser_auth.kibana_session", return_value=session) as factory:
             conn = ElasticConnection.from_config(config)
             self.assertEqual(KibanaClient(conn).fetch_rules(), {})
             self.assertEqual(fleet_client(config).agent_policies(), {})
@@ -268,7 +268,7 @@ class BrowserAuthenticationTests(unittest.TestCase):
 
     def test_direct_elasticsearch_does_not_receive_kibana_cookies_or_open_browser(self):
         conn = replace(self.connection, elasticsearch_url="https://es.example")
-        with patch("detection_tooling.browser_auth.kibana_session") as browser, \
+        with patch("ferry_rules.browser_auth.kibana_session") as browser, \
                 self.assertRaisesRegex(AuthenticationFailed, "direct Elasticsearch"):
             ElasticsearchClient(conn).info()
         browser.assert_not_called()
@@ -296,7 +296,7 @@ class BrowserAuthenticationTests(unittest.TestCase):
         module.sync_playwright = Mock(return_value=manager)
         with patch.dict("sys.modules", {"playwright.sync_api": module}), \
                 patch.dict(os.environ, {"DISPLAY": ":test"}), patch.object(session, "_probe", return_value=True), \
-                patch("detection_tooling.browser_auth.chromium_executable", return_value="/fixture/chromium"), \
+                patch("ferry_rules.browser_auth.chromium_executable", return_value="/fixture/chromium"), \
                 contextlib.redirect_stdout(io.StringIO()) as output:
             session._login("rules")
         self.assertEqual(session.cookies.get("sid"), "private-cookie")

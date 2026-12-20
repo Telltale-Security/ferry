@@ -8,11 +8,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from unittest.mock import patch
 
-from detection_tooling import ToolError
-from detection_tooling.commands import sync
-from detection_tooling.config import Config
-from detection_tooling.rules import LocalRule
-from detection_tooling.workspace import Workspace
+from ferry_rules import ToolError
+from ferry_rules.commands import sync
+from ferry_rules.config import Config
+from ferry_rules.rules import LocalRule
+from ferry_rules.workspace import Workspace
 
 
 @dataclass
@@ -80,7 +80,7 @@ class FleetSyncTests(unittest.TestCase):
         return output.getvalue()
 
     def test_review_shows_fleet_settings_before_the_rules_push_leaves_alone(self):
-        from detection_tooling import fleet
+        from ferry_rules import fleet
 
         change = fleet.FleetChange("agent_policies", "update", "agent-1", "agent-1",
                                    {"name": "Linux", "description": "new"}, {"name": "Linux", "description": "old"})
@@ -100,7 +100,7 @@ class FleetSyncTests(unittest.TestCase):
         self.assertNotIn("Fleet policies (", unchanged)
 
     def test_review_lists_skipped_managed_policies_after_the_changes(self):
-        from detection_tooling import fleet
+        from ferry_rules import fleet
 
         change = fleet.FleetChange("agent_policies", "update", "agent-1", "agent-1",
                                    {"name": "Linux", "description": "new"}, {"name": "Linux", "description": "old"})
@@ -123,7 +123,7 @@ class FleetSyncTests(unittest.TestCase):
         self.applier.assert_not_called()
 
     def test_review_warns_about_integrations_the_profile_does_not_list(self):
-        from detection_tooling import fleet
+        from ferry_rules import fleet
 
         change = fleet.FleetChange("package_policies", "create", "pkg-1", "pkg-1", {"name": "auditd_manager-1"}, None)
         unlisted = [fleet.UnlistedIntegration("linux-1", "metrics", "linux", ("Linux",))]
@@ -148,7 +148,7 @@ class FleetSyncTests(unittest.TestCase):
         self.applier.assert_not_called()
 
     def test_review_and_changelog_list_installs_before_policies(self):
-        from detection_tooling import fleet
+        from ferry_rules import fleet
 
         change = fleet.FleetChange("package_policies", "create", "pkg-1", "pkg-1", {"name": "Linux metrics"}, None)
         plan = sync.PushPlan(fleet=fleet.FleetPlan(
@@ -278,8 +278,8 @@ class FleetSyncTests(unittest.TestCase):
         self.assertIs(apply.call_args.args[1].fleet, self.plan)
 
     def test_ml_jobs_are_opt_in_and_start_before_rules_are_pushed(self):
-        from detection_tooling import ml_jobs
-        from detection_tooling.elastic import ImportResult
+        from ferry_rules import ml_jobs
+        from ferry_rules.elastic import ImportResult
 
         self.rule_loader.side_effect = None
         self.rule_loader.return_value = [LocalRule("ml", "ML rule", self.root / "ml.toml", {
@@ -318,7 +318,7 @@ class FleetSyncTests(unittest.TestCase):
                     client.assert_not_called()
 
     def test_jobs_that_cant_be_started_are_not_reported_as_matching(self):
-        from detection_tooling import ml_jobs
+        from ferry_rules import ml_jobs
 
         self.rule_loader.side_effect = None
         self.rule_loader.return_value = [LocalRule("ml", "ML rule", self.root / "ml.toml", {
@@ -371,8 +371,8 @@ class FleetSyncTests(unittest.TestCase):
     def test_main_fleet_only_never_fetches_an_elastic_checkout(self):
         config = self.root / "config.yml"
         config.write_text("sync_fleet: true\nrule_dirs: []\nkibana:\n  url: https://kibana.example\n")
-        with patch("detection_tooling.cli.ensure_checkout", side_effect=AssertionError("Elastic checkout fetched")), \
-                patch("detection_tooling.cli.check_requirements", side_effect=AssertionError("Elastic packages checked")):
+        with patch("ferry_rules.cli.ensure_checkout", side_effect=AssertionError("Elastic checkout fetched")), \
+                patch("ferry_rules.cli.check_requirements", side_effect=AssertionError("Elastic packages checked")):
             self.assertEqual(sync.main(["push", "--config", str(config), "--dry-run"]), 0)
         self.applier.assert_not_called()
 

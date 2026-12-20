@@ -6,8 +6,8 @@ from pathlib import Path
 
 import yaml
 
-from detection_tooling import rule_settings
-from detection_tooling.profiles import apply_profile
+from ferry_rules import rule_settings
+from ferry_rules.profiles import apply_profile
 
 RULE_ID = "eb079c62-4481-4d6e-9643-3ca499df7aaa"
 

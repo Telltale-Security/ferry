@@ -326,7 +326,7 @@ python build_profile.py --merge profiles/windows.yml profiles/linux.yml \
   --output profiles/combined.yml
 ```
 
-With the installed CLI, run `detection-tooling build-profile` with the same
+With the installed CLI, run `ferry build-profile` with the same
 arguments. The merge combines two or more detection rule profiles without
 connecting to Kibana. Profiles with only defaults and per-rule overrides can
 be merged using just the input files and the output path.

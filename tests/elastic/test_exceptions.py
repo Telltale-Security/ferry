@@ -13,11 +13,11 @@ from kibana import Kibana
 
 import sync
 from tests.elastic import isolate_cli
-from detection_tooling import TOOL_ROOT, ToolError, config as config_module, elastic, exceptions
-from detection_tooling.config import Config, load_config
-from detection_tooling.workspace import Workspace
-from detection_tooling.elastic import BulkResult, ImportResult
-from detection_tooling.rules import LocalRule, comparable
+from ferry_rules import TOOL_ROOT, ToolError, config as config_module, elastic, exceptions
+from ferry_rules.config import Config, load_config
+from ferry_rules.workspace import Workspace
+from ferry_rules.elastic import BulkResult, ImportResult
+from ferry_rules.rules import LocalRule, comparable
 
 LIST_ID = "00000000-0000-4000-8000-000000000001"
 KEY = (LIST_ID, "single")
@@ -94,7 +94,7 @@ class FakeKibana:
             for key in keys
         ]}
 
-    # -- the API, as used through detection_tooling.elastic ------------------
+    # -- the API, as used through ferry_rules.elastic ------------------
     def fetch_exception_list(self, _kibana, list_id, namespace):
         key = (list_id, namespace)
         if key not in self.lists:

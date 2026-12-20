@@ -9,11 +9,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from detection_tooling import cli
-from detection_tooling.build import build_profile_from_kibana, build_profile_from_states
-from detection_tooling.commands import build_profile, validate
-from detection_tooling.connection import ElasticConnection, PermissionDenied
-from detection_tooling.profiles import load_profile
+from ferry_rules import cli
+from ferry_rules.build import build_profile_from_kibana, build_profile_from_states
+from ferry_rules.commands import build_profile, validate
+from ferry_rules.connection import ElasticConnection, PermissionDenied
+from ferry_rules.profiles import load_profile
 
 
 class Response:

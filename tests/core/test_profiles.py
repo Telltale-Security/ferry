@@ -5,8 +5,8 @@ from unittest.mock import patch
 
 import yaml
 
-from detection_tooling import profiles
-from detection_tooling.profiles import ProfileError, apply_profile, dump_profile, load_profile, validate_profile, write_profile
+from ferry_rules import profiles
+from ferry_rules.profiles import ProfileError, apply_profile, dump_profile, load_profile, validate_profile, write_profile
 
 
 class ProfileOverlayTests(unittest.TestCase):

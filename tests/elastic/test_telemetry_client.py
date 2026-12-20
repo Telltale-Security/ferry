@@ -1,7 +1,7 @@
 """Telemetry serialization against the optional Elastic SDK, outside the core suite."""
 import unittest
 
-from detection_tooling.telemetry import validate_telemetry
+from ferry_rules.telemetry import validate_telemetry
 
 
 class ElasticsearchSerializationTests(unittest.TestCase):

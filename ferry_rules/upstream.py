@@ -389,7 +389,7 @@ def requirements_file(config: UpstreamConfig) -> Path:
     """Write the requirements file for the config's Elastic version: the tooling's own plus Elastic's."""
     path = config.elastic_root / f"requirements-{config.elastic_branch}.txt"
     source = workspace_root(config) / "requirements.txt"
-    tooling = f"-r {os.path.relpath(source, path.parent)}" if source.is_file() else f"detection-tooling[cli]=={__version__}"
+    tooling = f"-r {os.path.relpath(source, path.parent)}" if source.is_file() else f"ferry-rules[cli]=={__version__}"
     lines = [f"# Python packages for Elastic {config.elastic_branch}, read from the pyproject.toml files in",
              f"# {config.elastic_directory.name}. Install them in a virtualenv for this version only.",
              tooling, *elastic_requirements(config.elastic_directory)]
@@ -479,7 +479,7 @@ def check_publish_repository(config: UpstreamConfig) -> None:
             urls = git(root, "remote", "get-url", *direction, "--all", remote).stdout.splitlines()
             tooling.update(map(repository_identity, urls))
     if identity in tooling:
-        raise ToolError("upstream.publish.repository must be a separate rules repository, not detection-tooling")
+        raise ToolError("upstream.publish.repository must be a separate rules repository, not ferry")
     remote_access(config)  # fail before any download when the token itself is unusable
 
 

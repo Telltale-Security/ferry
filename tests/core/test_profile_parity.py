@@ -3,8 +3,8 @@ import json
 import unittest
 from pathlib import Path
 
-from detection_tooling.grouping import group_profile_result
-from detection_tooling.profiles import dump_profile_yaml
+from ferry_rules.grouping import group_profile_result
+from ferry_rules.profiles import dump_profile_yaml
 
 
 class ProfilePortParityTests(unittest.TestCase):

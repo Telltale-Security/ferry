@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from unittest.mock import patch
 
 import airgap
-from detection_tooling import ToolError
+from ferry_rules import ToolError
 
 
 def write(path: Path, text: str = "") -> None:
@@ -76,14 +76,14 @@ class ArchiveTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name).resolve() / "checkout"
         for name in (
-            "sync.py", "airgap.py", "detection_tooling/__init__.py", "config.yml", ".env", ".env.example", ".envrc", ".git/HEAD", ".venv/bin/python",
+            "sync.py", "airgap.py", "ferry_rules/__init__.py", "config.yml", ".env", ".env.example", ".envrc", ".git/HEAD", ".venv/bin/python",
             ".cache/rules/a.json", "changelogs/push.log", "reports/telemetry/a.txt", "dist/old.tar.gz",
             "__pycache__/sync.cpython-314.pyc", "rules/suricata/et-open/a.rules", "exceptions/host/a.yml",
             "vendor/requirements.txt", "vendor/wheels/a-1-py3-none-any.whl",
             "vendor/browsers/chromium-123/chrome-linux64/chrome",
             ".cache/browser-auth/site/cookies.json", ".cache/browser-auth/site/profile/Default/Cookies",
             # Retired scripts left in an older workspace must not enter the new bundle.
-            "prep.py", "detection_tooling/commands/prep.py",
+            "prep.py", "ferry_rules/commands/prep.py",
             "upstream.lock", "external/elastic/detection-rules-9.5/.git/HEAD",
             "external/elastic/detection-rules-9.5/rules/a.toml",
             "external/elastic/detection-rules-9.5/lib/kql/detection_rules_kql.egg-info/PKG-INFO",
@@ -102,14 +102,14 @@ class ArchiveTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             archive = airgap.write_archive(output, self.root / "external/elastic/detection-rules-9.5")
         with tarfile.open(archive) as tar:
-            return {str(PurePosixPath(name).relative_to("detection-tooling")) for name in tar.getnames()
-                    if name != "detection-tooling"}
+            return {str(PurePosixPath(name).relative_to("ferry")) for name in tar.getnames()
+                    if name != "ferry"}
 
     def test_keeps_the_project_and_leaves_out_local_state(self):
         files = {name for name in self.archived(self.root / "dist") if (self.root / name).is_file()}
 
         self.assertEqual(files, {
-            "sync.py", "airgap.py", "detection_tooling/__init__.py", "config.yml", ".env.example", "exceptions/host/a.yml",
+            "sync.py", "airgap.py", "ferry_rules/__init__.py", "config.yml", ".env.example", "exceptions/host/a.yml",
             "vendor/requirements.txt", "vendor/wheels/a-1-py3-none-any.whl", "upstream.lock",
             "vendor/browsers/chromium-123/chrome-linux64/chrome",
             "external/elastic/detection-rules-9.5/rules/a.toml",
@@ -117,29 +117,29 @@ class ArchiveTests(unittest.TestCase):
         })
 
     def test_data_only_workspace_bundles_the_installed_application_and_shims(self):
-        shutil.rmtree(self.root / "detection_tooling")
+        shutil.rmtree(self.root / "ferry_rules")
         (self.root / "airgap.py").unlink()
         names = self.archived(self.root / "dist")
-        self.assertIn("detection_tooling/commands/sync.py", names)
-        self.assertIn("detection_tooling/browser_auth.py", names)
-        self.assertIn("detection_tooling/py.typed", names)
+        self.assertIn("ferry_rules/commands/sync.py", names)
+        self.assertIn("ferry_rules/browser_auth.py", names)
+        self.assertIn("ferry_rules/py.typed", names)
         self.assertIn("validate.py", names)
         self.assertNotIn("prep.py", names)
-        self.assertNotIn("detection_tooling/commands/prep.py", names)
+        self.assertNotIn("ferry_rules/commands/prep.py", names)
         self.assertIn("airgap.py", names)
         self.assertIn("requirements.txt", names)
         self.assertNotIn(".env", names)
         self.assertNotIn("rules/suricata/et-open/a.rules", names)
 
     def test_generated_airgap_script_starts_without_dependencies_in_an_extracted_bundle(self):
-        shutil.rmtree(self.root / "detection_tooling")
+        shutil.rmtree(self.root / "ferry_rules")
         (self.root / "airgap.py").unlink()
         with contextlib.redirect_stdout(io.StringIO()):
             archive = airgap.write_archive(self.root / "dist", self.root / "external/elastic/detection-rules-9.5")
         destination = self.root.parent / "extracted"
         with tarfile.open(archive) as tar:
             tar.extractall(destination, filter="data")
-        result = subprocess.run([sys.executable, "-S", str(destination / "detection-tooling/airgap.py"),
+        result = subprocess.run([sys.executable, "-S", str(destination / "ferry/airgap.py"),
                                  "setup", "--help"], capture_output=True, text=True, cwd=self.root.parent)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--workspace", result.stdout)
@@ -155,7 +155,7 @@ class ArchiveTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             archive = airgap.write_archive(self.root / "dist", self.root / "external/elastic/detection-rules-9.5")
         with tarfile.open(archive) as tar:
-            name = "detection-tooling/airgap.json"
+            name = "ferry/airgap.json"
             self.assertEqual(tar.getnames().count(name), 1)
             manifest = json.load(tar.extractfile(name))
         self.assertEqual(manifest, {"schema_version": 1, "elastic": {"branch": "9.5", "commit": "a" * 40}})
@@ -163,14 +163,14 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual((self.root / "config.yml").read_bytes(), original_config)
 
     def test_replaced_example_config_uses_the_extracted_checkout_without_git_or_network(self):
-        shutil.rmtree(self.root / "detection_tooling")
+        shutil.rmtree(self.root / "ferry_rules")
         write(self.root / "external/elastic/detection-rules-9.5/detection_rules/__init__.py")
         with contextlib.redirect_stdout(io.StringIO()):
             archive = airgap.write_archive(self.root / "dist", self.root / "external/elastic/detection-rules-9.5")
         destination = self.root.parent / "offline"
         with tarfile.open(archive) as tar:
             tar.extractall(destination, filter="data")
-        bundle = destination / "detection-tooling"
+        bundle = destination / "ferry"
         source = Path(airgap.__file__).resolve().parents[2]
         shutil.copyfile(source / "config.example.yml", bundle / "config.yml")
         script = '''
@@ -180,9 +180,9 @@ sys.path.insert(0, str(root))
 def forbidden(*args, **kwargs):
     raise AssertionError("offline config tried to use Git or the network")
 socket.socket.connect = forbidden
-from detection_tooling.config import load_config
-from detection_tooling.workspace import Workspace
-from detection_tooling import upstream
+from ferry_rules.config import load_config
+from ferry_rules.workspace import Workspace
+from ferry_rules import upstream
 upstream.git = forbidden
 config = load_config(workspace=Workspace(root))
 assert config.upstream.elastic_branch == "9.5"
@@ -202,8 +202,8 @@ class MainTests(unittest.TestCase):
         archive.write_bytes(b"x")
         with (
             patch.object(airgap, "call") as call,
-            patch("detection_tooling.config.load_config") as load_config,
-            patch("detection_tooling.upstream.ensure_checkout") as ensure_checkout,
+            patch("ferry_rules.config.load_config") as load_config,
+            patch("ferry_rules.upstream.ensure_checkout") as ensure_checkout,
             patch.object(airgap, "bundle_requirements", return_value=["PyYAML"]) as bundle_requirements,
             patch.object(airgap, "build_vendor") as build_vendor,
             patch.object(airgap, "verify_install") as verify_install,
@@ -225,7 +225,7 @@ class MainTests(unittest.TestCase):
     def test_update_runs_first_with_the_config(self):
         calls = self.run_main("--config", "environments/acme.yml")
         self.assertEqual(calls, [(
-            "Fetching upstream rules with sync.py update", sys.executable, "-m", "detection_tooling",
+            "Fetching upstream rules with sync.py update", sys.executable, "-m", "ferry_rules",
             "--workspace", airgap.TOOL_ROOT, "sync", "update",
             "--config", "environments/acme.yml",
         )])
@@ -255,8 +255,8 @@ class MainTests(unittest.TestCase):
 
     def test_a_version_without_a_pinned_checkout_stops_before_vendoring(self):
         with (
-            patch("detection_tooling.config.load_config"),
-            patch("detection_tooling.upstream.ensure_checkout", side_effect=ToolError("pins no Elastic 9.5 rules yet")),
+            patch("ferry_rules.config.load_config"),
+            patch("ferry_rules.upstream.ensure_checkout", side_effect=ToolError("pins no Elastic 9.5 rules yet")),
             patch.object(airgap, "build_vendor") as build_vendor,
             patch.object(airgap, "write_archive") as write_archive,
             self.assertRaisesRegex(ToolError, "pins no Elastic 9.5"),
@@ -376,7 +376,7 @@ class SetupTests(unittest.TestCase):
             install.assert_called_once_with(self.root)
 
     def test_console_command_passes_its_workspace_to_setup(self):
-        from detection_tooling.cli import console_main
+        from ferry_rules.cli import console_main
 
         with (
             patch.object(airgap, "install_environment", return_value=self.python) as install,

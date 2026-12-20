@@ -4,8 +4,8 @@ import json
 import unittest
 from unittest.mock import MagicMock
 
-from detection_tooling import ToolError
-from detection_tooling.elastic import export_custom_rules
+from ferry_rules import ToolError
+from ferry_rules.elastic import export_custom_rules
 
 
 class Response:
@@ -106,7 +106,7 @@ class RuleExportTests(unittest.TestCase):
         self.assertNotIn("private-value", str(error.exception))
 
     def test_actionable_browser_login_errors_are_preserved(self):
-        from detection_tooling.connection import AuthenticationFailed
+        from ferry_rules.connection import AuthenticationFailed
 
         kibana = client(None)
         kibana.post.side_effect = AuthenticationFailed("interactive login needs a graphical desktop")

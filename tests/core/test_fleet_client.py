@@ -9,14 +9,14 @@ from unittest.mock import patch
 
 import requests
 
-from detection_tooling import ToolError
-from detection_tooling.config import Config
-from detection_tooling.connection import (
+from ferry_rules import ToolError
+from ferry_rules.config import Config
+from ferry_rules.connection import (
     AuthenticationFailed, ConnectionFailed, ElasticConnection, IncompleteResponse,
     PermissionDenied, TLSFailure,
 )
-from detection_tooling import fleet_client as module
-from detection_tooling.fleet_client import FleetClient, fleet_client
+from ferry_rules import fleet_client as module
+from ferry_rules.fleet_client import FleetClient, fleet_client
 
 
 class Response:
@@ -77,7 +77,7 @@ class FleetReadTests(unittest.TestCase):
             self.assertEqual(options["params"]["perPage"], 1)
             self.assertEqual(options["params"]["format"], "legacy")
             self.assertEqual(options["headers"]["Authorization"], "ApiKey test-secret-key")
-            self.assertEqual(options["headers"]["kbn-xsrf"], "detection-tooling")
+            self.assertEqual(options["headers"]["kbn-xsrf"], "ferry")
             self.assertEqual(options["timeout"], 30)
             self.assertTrue(options["verify"])
             self.assertFalse(options["allow_redirects"])

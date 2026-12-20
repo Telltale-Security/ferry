@@ -10,9 +10,9 @@ from unittest.mock import patch
 
 import sync
 from tests.elastic import isolate_cli
-from detection_tooling import ToolError, config as config_module, rules as rules_module
+from ferry_rules import ToolError, config as config_module, rules as rules_module
 from tests.elastic import ELASTIC_CHECKOUT
-from detection_tooling.rules import LocalRule, parse_rule_files
+from ferry_rules.rules import LocalRule, parse_rule_files
 
 
 class PullStackMetadataTests(unittest.TestCase):

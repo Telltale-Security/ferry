@@ -6,7 +6,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest import TestCase
 from unittest.mock import patch
 
-from detection_tooling.profiles import (
+from ferry_rules.profiles import (
     ProfileError,
     apply_profile as apply_in_place,
     apply_profile_with_trace as apply_profile,
@@ -150,7 +150,7 @@ class RuleProfileTests(TestCase):
         ]
 
         with patch(
-            "detection_tooling.profiles.validate_profile",
+            "ferry_rules.profiles.validate_profile",
             wraps=validate_profile,
         ) as validator:
             states = profile_enabled_states([BASE_RULE, other], profile)

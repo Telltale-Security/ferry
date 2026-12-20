@@ -8,9 +8,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from detection_tooling import cli
-from detection_tooling.config import UpstreamConfig, load_config
-from detection_tooling.workspace import Workspace
+from ferry_rules import cli
+from ferry_rules.config import UpstreamConfig, load_config
+from ferry_rules.workspace import Workspace
 
 
 class WorkspaceTests(unittest.TestCase):
@@ -20,14 +20,14 @@ class WorkspaceTests(unittest.TestCase):
         self.root = Path(temporary.name)
 
     def test_explicit_workspace_wins_over_the_environment(self):
-        with patch.dict(os.environ, {"DETECTION_TOOLING_HOME": str(self.root / "environment")}):
+        with patch.dict(os.environ, {"FERRY_HOME": str(self.root / "environment")}):
             self.assertEqual(Workspace.resolve(self.root / "explicit").root, self.root / "explicit")
             self.assertEqual(Workspace.resolve().root, self.root / "environment")
         self.assertEqual(list(self.root.iterdir()), [])
 
     def test_checkout_is_used_before_current_directory(self):
         checkout = Path(cli.__file__).resolve().parent.parent
-        with patch.dict(os.environ, {"DETECTION_TOOLING_HOME": ""}):
+        with patch.dict(os.environ, {"FERRY_HOME": ""}):
             self.assertEqual(Workspace.resolve().root, checkout)
             with patch.object(Path, "is_file", return_value=False), patch.object(Path, "cwd", return_value=self.root):
                 self.assertEqual(Workspace.resolve().root, self.root)
@@ -45,7 +45,7 @@ class WorkspaceTests(unittest.TestCase):
             self.assertFalse(path.exists())
 
     def test_library_defaults_use_cwd_without_resolving_cli_environment(self):
-        with patch.dict(os.environ, {"DETECTION_TOOLING_HOME": str(self.root / "ignored")}), \
+        with patch.dict(os.environ, {"FERRY_HOME": str(self.root / "ignored")}), \
                 patch.object(Path, "cwd", return_value=self.root):
             config = load_config(validate_rule_dirs=False)
             upstream = UpstreamConfig()
@@ -77,7 +77,7 @@ def forbidden(*args, **kwargs):
 socket.create_connection = forbidden
 socket.socket.connect = forbidden
 pathlib.Path.mkdir = forbidden
-import detection_tooling.profiles, detection_tooling.grouping, detection_tooling.telemetry
+import ferry_rules.profiles, ferry_rules.grouping, ferry_rules.telemetry
 assert sys.path == before
 assert not any(name in sys.modules for name in ("dotenv", "detection_rules", "kibana", "kql", "elasticsearch"))
 '''

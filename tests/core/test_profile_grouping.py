@@ -3,9 +3,9 @@ import itertools
 import random
 import unittest
 
-from detection_tooling import grouping as profile_grouping
-from detection_tooling.grouping import group_profile
-from detection_tooling.profiles import apply_profile
+from ferry_rules import grouping as profile_grouping
+from ferry_rules.grouping import group_profile
+from ferry_rules.profiles import apply_profile
 
 
 def rule(rule_id, enabled, *tags):

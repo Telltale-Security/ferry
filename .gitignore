@@ -165,7 +165,7 @@ activemq-data/
 # Elastic detection-rules checkout, downloaded as needed at the commit in upstream.lock
 /external/
 
-# Parsed rule cache (see detection_tooling/rules.py)
+# Parsed rule cache (see ferry_rules/rules.py)
 /.cache/
 
 # Per-run push changelogs
@@ -174,7 +174,7 @@ activemq-data/
 # Exception lists pulled from Kibana (per environment)
 /exceptions/
 
-# Sync state of each Kibana space (see detection_tooling/exceptions.py)
+# Sync state of each Kibana space (see ferry_rules/exceptions.py)
 /state/
 
 # Per-run validation reports

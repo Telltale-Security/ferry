@@ -32,13 +32,13 @@ from datetime import datetime
 from fnmatch import fnmatch
 from pathlib import Path, PurePosixPath
 
-from detection_tooling import TOOL_ROOT, ToolError
-from detection_tooling.workspace import BUNDLE_MANIFEST, Workspace
+from ferry_rules import TOOL_ROOT, ToolError
+from ferry_rules.workspace import BUNDLE_MANIFEST, Workspace
 
 VENDOR = TOOL_ROOT / "vendor"
 WHEELS = VENDOR / "wheels"
 REQUIREMENTS = VENDOR / "requirements.txt"
-ARCHIVE_ROOT = "detection-tooling"
+ARCHIVE_ROOT = "ferry"
 PYTHON_VERSIONS = ("3.12", "3.13", "3.14")
 # Wheels for glibc 2.17 and later, which covers practically every x86_64 Linux in use.
 PLATFORMS = ("manylinux2014_x86_64", "manylinux_2_17_x86_64")
@@ -48,9 +48,9 @@ EXCLUDED_ANYWHERE = (".git", "__pycache__", ".pytest_cache", "*.egg-info", "*.py
 # The Elastic library, KQL and Kibana load from the bundled checkout, not from vendor/.
 SMOKE_TEST = (
     "from pathlib import Path\n"
-    "from detection_tooling import use_elastic_library\n"
+    "from ferry_rules import use_elastic_library\n"
     "use_elastic_library(Path({checkout!r}).resolve())\n"
-    "from detection_tooling.commands import build_profile, sync, validate\n"
+    "from ferry_rules.commands import build_profile, sync, validate\n"
     "import playwright.sync_api\n"
     "import kibana, kql, detection_rules.misc, detection_rules.rule, detection_rules.rule_loader\n"
 )
@@ -114,7 +114,7 @@ def pip(description: str, *args: object, python: object = sys.executable) -> Non
 
 def bundle_requirements(checkout: Path) -> list[str]:
     """The tooling's requirements followed by those of the bundled Elastic version."""
-    from detection_tooling.upstream import elastic_requirements
+    from ferry_rules.upstream import elastic_requirements
 
     path = TOOL_ROOT / "requirements.txt"
     tooling = path.read_text(encoding="utf-8").splitlines() if path.is_file() else list(TOOLING_REQUIREMENTS)
@@ -211,10 +211,10 @@ def verify_install(versions: Sequence[str], checkout: Path) -> None:
     with tempfile.TemporaryDirectory() as temporary:
         python = install_environment(TOOL_ROOT, Path(temporary) / ".venv")
         smoke_test = SMOKE_TEST.format(checkout=checkout.relative_to(TOOL_ROOT).as_posix())
-        if not (TOOL_ROOT / "detection_tooling").is_dir():
+        if not (TOOL_ROOT / "ferry_rules").is_dir():
             application = Path(temporary) / "application"
             application.mkdir()
-            shutil.copytree(Path(__file__).resolve().parent.parent, application / "detection_tooling",
+            shutil.copytree(Path(__file__).resolve().parent.parent, application / "ferry_rules",
                             ignore=shutil.ignore_patterns("__pycache__"))
             smoke_test = f"import sys; sys.path.insert(0, {str(application)!r})\n" + smoke_test
         call("Importing the scripts", python, "-c", smoke_test, cwd=TOOL_ROOT)
@@ -224,7 +224,7 @@ def excluded(relative: PurePosixPath, elastic: PurePosixPath) -> bool:
     if relative.parts[0] in EXCLUDED_TOP_LEVEL:
         return True
     # Repacking an older workspace must not revive the retired entry points.
-    if relative in (PurePosixPath("prep.py"), PurePosixPath("detection_tooling/commands/prep.py")):
+    if relative in (PurePosixPath("prep.py"), PurePosixPath("ferry_rules/commands/prep.py")):
         return True
     if relative.parts[:2] == ("rules", "suricata"):
         return True
@@ -235,7 +235,7 @@ def excluded(relative: PurePosixPath, elastic: PurePosixPath) -> bool:
 
 
 def write_archive(output: Path, checkout: Path) -> Path:
-    from detection_tooling.upstream import read_lock
+    from ferry_rules.upstream import read_lock
 
     branch = checkout.name.removeprefix("detection-rules-")
     if not re.fullmatch(r"main|\d+\.\d+", branch):
@@ -269,16 +269,16 @@ def write_archive(output: Path, checkout: Path) -> Path:
             # Installed CLI workspaces hold data, while the application lives in site-packages.
             # Copy application files into the archive without writing into that installation.
             package = Path(__file__).resolve().parent.parent
-            if not (TOOL_ROOT / "detection_tooling").is_dir():
-                tar.add(package, arcname=f"{ARCHIVE_ROOT}/detection_tooling", filter=keep)
+            if not (TOOL_ROOT / "ferry_rules").is_dir():
+                tar.add(package, arcname=f"{ARCHIVE_ROOT}/ferry_rules", filter=keep)
                 for name in ("sync", "validate", "build_profile", "airgap"):
                     if (TOOL_ROOT / f"{name}.py").exists():
                         continue
                     if name == "airgap":
-                        content = b"from detection_tooling.commands.airgap import entrypoint\nentrypoint()\n"
+                        content = b"from ferry_rules.commands.airgap import entrypoint\nentrypoint()\n"
                     else:
-                        content = (f"from detection_tooling.commands.{name} import main\n"
-                                   "from detection_tooling.cli import run\nrun(main)\n").encode()
+                        content = (f"from ferry_rules.commands.{name} import main\n"
+                                   "from ferry_rules.cli import run\nrun(main)\n").encode()
                     info = tarfile.TarInfo(f"{ARCHIVE_ROOT}/{name}.py")
                     info.size = len(content)
                     tar.addfile(info, io.BytesIO(content))
@@ -296,8 +296,8 @@ def write_archive(output: Path, checkout: Path) -> Path:
 def prepare(args: argparse.Namespace, workspace: Workspace) -> int:
     # Setup and help must work before any third-party packages are installed.
     from dotenv import load_dotenv
-    from detection_tooling.config import load_config
-    from detection_tooling.upstream import ensure_checkout
+    from ferry_rules.config import load_config
+    from ferry_rules.upstream import ensure_checkout
 
     global TOOL_ROOT, VENDOR, WHEELS, REQUIREMENTS
     load_dotenv(workspace.root / ".env")
@@ -315,7 +315,7 @@ def prepare(args: argparse.Namespace, workspace: Workspace) -> int:
         if (not sys.platform.startswith("linux") or not all("linux" in tag and tag.endswith(host_arch) for tag in platforms)):
             raise ToolError("bundled Chromium must match the prep host's Linux architecture; use --no-browser for other targets and install Chromium/Chrome there")
     if not args.no_update:
-        call("Fetching upstream rules with sync.py update", sys.executable, "-m", "detection_tooling", "--workspace", TOOL_ROOT, "sync", "update",
+        call("Fetching upstream rules with sync.py update", sys.executable, "-m", "ferry_rules", "--workspace", TOOL_ROOT, "sync", "update",
              *(["--config", args.config] if args.config else []))
     # One Elastic version per bundle: the config's. The air-gapped copy has no Git metadata to
     # check, so its checkout must be the pinned commit now.

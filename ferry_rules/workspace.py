@@ -23,7 +23,7 @@ class Workspace:
         """CLI precedence: explicit path, environment, source checkout, current directory."""
         if value is not None:
             return cls(Path(value))
-        if value := os.environ.get("DETECTION_TOOLING_HOME", "").strip():
+        if value := os.environ.get("FERRY_HOME", "").strip():
             return cls(Path(value))
         checkout = Path(__file__).resolve().parent.parent
         if (checkout / "sync.py").is_file():  # the scripts sit in a checkout or bundle, not in site-packages

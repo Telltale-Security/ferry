@@ -16,12 +16,12 @@ from unittest.mock import patch
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT))
-from detection_tooling.browser_auth import BrowserOptions, close_browser_sessions
-from detection_tooling.client import KibanaClient
-from detection_tooling.connection import AuthenticationFailed, ElasticConnection
-from detection_tooling.config import Config, BrowserConfig
-from detection_tooling.fleet_client import fleet_client
-from detection_tooling.workspace import Workspace
+from ferry_rules.browser_auth import BrowserOptions, close_browser_sessions
+from ferry_rules.client import KibanaClient
+from ferry_rules.connection import AuthenticationFailed, ElasticConnection
+from ferry_rules.config import Config, BrowserConfig
+from ferry_rules.fleet_client import fleet_client
+from ferry_rules.workspace import Workspace
 
 CHROMIUM=os.environ.get('CHROMIUM_EXECUTABLE') or shutil.which('chromium') or shutil.which('google-chrome')
 
@@ -154,15 +154,15 @@ def main():
             assert state['logins']==2 and state['launches']==2
             assert any(r['has_key'] for r in state['requests'])
             # An authenticated SDK uses the same cookie transport for exports.
-            from detection_tooling import use_elastic_library
+            from ferry_rules import use_elastic_library
             checkouts=sorted((ROOT/'external/elastic').glob('detection-rules-*'))
             checkout=next(p for p in checkouts if (p/'detection_rules').is_dir())
             use_elastic_library(checkout)
-            from detection_tooling.elastic import kibana_client, export_custom_rules
+            from ferry_rules.elastic import kibana_client, export_custom_rules
             with patch.dict(os.environ,{'ELASTIC_API_KEY':''}):
                 sdk=kibana_client(config)
                 assert export_custom_rules(sdk)[0]['rule_id']=='custom-1'
-            from detection_tooling.browser_auth import browser_session
+            from ferry_rules.browser_auth import browser_session
             session=browser_session(conn)
             session._ready=True
             state['token']=None

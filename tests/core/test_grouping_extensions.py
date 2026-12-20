@@ -1,6 +1,6 @@
 """Grouping rule enablement into tag policies, and rendering profiles as YAML.
 
-The grouping search is ported from detection-tooling's ``grouping`` module, so
+The grouping search is ported from ferry's ``grouping`` module, so
 these cases mirror that project's suite: a profile built here has to be the
 profile ``build_profile.py`` would have written for the same rules.
 """
@@ -14,9 +14,9 @@ from unittest import mock
 import yaml
 from unittest import TestCase as SimpleTestCase
 
-from detection_tooling import grouping as profile_grouping
-from detection_tooling.profiles import PROFILE_HEADER as HEADER, dump_profile_yaml
-from detection_tooling.profiles import (
+from ferry_rules import grouping as profile_grouping
+from ferry_rules.profiles import PROFILE_HEADER as HEADER, dump_profile_yaml
+from ferry_rules.profiles import (
     profile_enabled_states,
     profile_tracked_states,
     validate_profile,

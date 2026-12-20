@@ -18,23 +18,23 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
-from detection_tooling import ToolError
-from detection_tooling import exceptions as exception_sync
-from detection_tooling import fleet as fleet_sync
-from detection_tooling import profile_update
-from detection_tooling.cli import add_common_arguments, load, read_connection, resolve_cli_path, run
-from detection_tooling.build import build_profile_from_states
-from detection_tooling.client import fetch_rules, kibana_client
-from detection_tooling.config import Config
-from detection_tooling.diff import describe_change
-from detection_tooling.elastic import kibana_target
-from detection_tooling.fleet_client import fleet_client
-from detection_tooling.grouping import describe_where
-from detection_tooling.profile_merge import Choices, merge_profiles
-from detection_tooling.profiles import PROFILE_HEADER, apply_profile, load_profile, profile_enabled_states, write_profile
-from detection_tooling.review import is_interactive
-from detection_tooling import rule_settings
-from detection_tooling.rules import load_rules, payloads
+from ferry_rules import ToolError
+from ferry_rules import exceptions as exception_sync
+from ferry_rules import fleet as fleet_sync
+from ferry_rules import profile_update
+from ferry_rules.cli import add_common_arguments, load, read_connection, resolve_cli_path, run
+from ferry_rules.build import build_profile_from_states
+from ferry_rules.client import fetch_rules, kibana_client
+from ferry_rules.config import Config
+from ferry_rules.diff import describe_change
+from ferry_rules.elastic import kibana_target
+from ferry_rules.fleet_client import fleet_client
+from ferry_rules.grouping import describe_where
+from ferry_rules.profile_merge import Choices, merge_profiles
+from ferry_rules.profiles import PROFILE_HEADER, apply_profile, load_profile, profile_enabled_states, write_profile
+from ferry_rules.review import is_interactive
+from ferry_rules import rule_settings
+from ferry_rules.rules import load_rules, payloads
 
 HEADER = (
     "# Generated from Kibana detection rule enablement.\n"

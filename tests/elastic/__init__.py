@@ -6,10 +6,10 @@ import sys
 import tempfile
 from pathlib import Path
 
-from detection_tooling import ELASTIC_ROOT, TOOL_ROOT, UPSTREAM_LOCK, ToolError, rules, upstream, use_elastic_library
-from detection_tooling import config as config_module
-from detection_tooling.config import UpstreamConfig
-from detection_tooling.workspace import Workspace
+from ferry_rules import ELASTIC_ROOT, TOOL_ROOT, UPSTREAM_LOCK, ToolError, rules, upstream, use_elastic_library
+from ferry_rules import config as config_module
+from ferry_rules.config import UpstreamConfig
+from ferry_rules.workspace import Workspace
 
 # Tests that need Elastic's library or rules use the newest Elastic version pinned in
 # upstream.lock, or without a lock file the newest checkout on disk (which gets pinned), also
@@ -33,8 +33,8 @@ use_elastic_library(ELASTIC_CHECKOUT)
 def isolate_cli(testcase, root):
     """Command tests use temp state and the already-loaded test library, without a new fetch."""
     from unittest.mock import patch
-    from detection_tooling import cli
-    from detection_tooling.workspace import Workspace
+    from ferry_rules import cli
+    from ferry_rules.workspace import Workspace
     for name, value in (
         ("workspace_for", lambda args: Workspace(root)),
         ("ensure_checkout", lambda config: ELASTIC_CHECKOUT),

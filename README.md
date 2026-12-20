@@ -1,4 +1,7 @@
-# detection-tooling
+# Ferry
+
+Ferry carries detection rules and Fleet policies into Elastic Security
+clusters, including air-gapped ones.
 
 Manage Kibana detection rules as code and prepare upstream Elastic updates
 for review. Keep rules, tuning and exceptions in
@@ -126,8 +129,8 @@ troubleshooting.
 1. **Install** the tooling:
 
    ```bash
-   git clone <repository-url> detection-tooling
-   cd detection-tooling
+   git clone <repository-url> ferry
+   cd ferry
    python3.12 -m venv .venv
    . .venv/bin/activate
    python -m pip install --upgrade pip
@@ -235,15 +238,15 @@ Python packages. See [Air-gapped machines](docs/air-gapped.md) for details.
    air-gapped environment, so the bundle holds its Elastic version:
 
    ```bash
-   python airgap.py prep --config environments/acme.yml   # writes dist/detection-tooling-<date>-<time>.tar.gz
+   python airgap.py prep --config environments/acme.yml   # writes dist/ferry-<date>-<time>.tar.gz
    ```
 
 
 2. **Copy** the archive to the air-gapped machine and install it:
 
    ```bash
-   tar -xzf detection-tooling-<date>-<time>.tar.gz
-   cd detection-tooling
+   tar -xzf ferry-<date>-<time>.tar.gz
+   cd ferry
    python3 airgap.py setup
    source .venv/bin/activate
    ```
@@ -359,7 +362,7 @@ installation.
 
 ## License
 
-detection-tooling is released under the [MIT License](LICENSE).
+Ferry is released under the [MIT License](LICENSE).
 
 It downloads and uses Elastic's
 [detection-rules](https://github.com/elastic/detection-rules), which Elastic

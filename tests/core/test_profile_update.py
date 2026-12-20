@@ -7,10 +7,10 @@ from pathlib import Path
 
 import yaml
 
-from detection_tooling import ToolError
-from detection_tooling.profile_update import Change, plan_update, updated_profile, write_updated
-from detection_tooling.profiles import apply_profile, dump_profile, load_profile
-from detection_tooling.rule_settings import RuleState
+from ferry_rules import ToolError
+from ferry_rules.profile_update import Change, plan_update, updated_profile, write_updated
+from ferry_rules.profiles import apply_profile, dump_profile, load_profile
+from ferry_rules.rule_settings import RuleState
 
 ALERTS = "eb079c62-4481-4d6e-9643-3ca499df7aaa"
 

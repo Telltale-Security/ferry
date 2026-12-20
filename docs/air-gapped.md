@@ -50,7 +50,7 @@ It runs these steps and stops at the first failure:
    from `vendor/` into a temporary virtualenv, checking the dependencies and
    importing the scripts. This step is
    skipped when this machine's Python isn't one of the target versions.
-5. **Archive:** writes `dist/detection-tooling-<date>-<time>.tar.gz`. Use
+5. **Archive:** writes `dist/ferry-<date>-<time>.tar.gz`. Use
    `--output` to write it somewhere else, such as removable media.
 
 ### What the archive contains
@@ -100,8 +100,8 @@ Updating and publishing need the Git checkout, so run `sync.py update` and
 ## Install on the air-gapped machine
 
 ```bash
-tar -xzf detection-tooling-<date>-<time>.tar.gz
-cd detection-tooling
+tar -xzf ferry-<date>-<time>.tar.gz
+cd ferry
 python3 airgap.py setup
 source .venv/bin/activate
 ```

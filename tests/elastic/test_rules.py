@@ -8,9 +8,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from detection_tooling import ToolError, rules
+from ferry_rules import ToolError, rules
 from tests.elastic import ELASTIC_CHECKOUT
-from detection_tooling.rules import load_rule_files, load_rules
+from ferry_rules.rules import load_rule_files, load_rules
 
 SOURCES = ELASTIC_CHECKOUT / "rules"
 KQL_RULE = SOURCES / "windows/collection_posh_screen_grabber.toml"
@@ -106,7 +106,7 @@ class CacheTests(LoaderTestCase):
         shutil.rmtree(cache)
         cache.write_text("a file blocks the cache directory", encoding="utf-8")
         stderr = io.StringIO()
-        with self.assertLogs("detection_tooling", level="WARNING") as logged:
+        with self.assertLogs("ferry_rules", level="WARNING") as logged:
             self.assertEqual(len(self.load().rules), 1)
         self.assertIn("could not update the rule cache", "\n".join(logged.output))
 

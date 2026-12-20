@@ -6,7 +6,7 @@ import logging
 import sys
 from pathlib import Path
 
-logging.getLogger("detection_tooling").addHandler(logging.NullHandler())
+logging.getLogger("ferry_rules").addHandler(logging.NullHandler())
 
 TOOL_ROOT = Path(__file__).resolve().parent.parent
 # One Elastic detection-rules checkout per Elastic version, external/elastic/detection-rules-<version>,

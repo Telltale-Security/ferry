@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Iterable
 
-logger = logging.getLogger("detection_tooling")
+logger = logging.getLogger("ferry_rules")
 CACHE_FORMAT = 1
 
 

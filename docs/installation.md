@@ -16,13 +16,13 @@ For development in a checkout, install the command-line extras in editable mode:
 
 ```bash
 python -m pip install -e '.[cli]'
-detection-tooling validate rules
+ferry validate rules
 python validate.py rules
 ```
 
 The console command and the root script use the same implementation. Console
 subcommands are `build-profile`, `sync`, `validate` and `airgap`, for example
-`detection-tooling sync push --dry-run`. The root scripts remain available.
+`ferry sync push --dry-run`. The root scripts remain available.
 
 An application that only needs the library installs the base package:
 
@@ -41,11 +41,11 @@ Installed commands write runtime data into a workspace, never `site-packages`.
 Choose one explicitly when running from an installed package:
 
 ```bash
-detection-tooling --workspace /srv/detection-tooling sync update
-DETECTION_TOOLING_HOME=/srv/detection-tooling detection-tooling validate rules
+ferry --workspace /srv/ferry sync update
+FERRY_HOME=/srv/ferry ferry validate rules
 ```
 
-The order is `--workspace PATH`, then `DETECTION_TOOLING_HOME`, then the source
+The order is `--workspace PATH`, then `FERRY_HOME`, then the source
 checkout or bundle when the scripts (`sync.py`) sit next to the package, then
 the current directory. The CLI alone resolves this choice. A workspace holds `config.yml`,
 `.env`, `upstream.lock`, Elastic checkouts under `external/elastic/`, caches,
@@ -87,8 +87,8 @@ Library callers pass a `Workspace` or explicit paths and cache objects.
 Clone and install the tooling's own packages:
 
 ```bash
-git clone <repository-url> detection-tooling
-cd detection-tooling
+git clone <repository-url> ferry
+cd ferry
 python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
@@ -152,7 +152,7 @@ described in [Configuration](../README.md#configuration).
 ## Repository structure
 
 ```text
-detection-tooling/
+ferry/
 ├── build_profile.py          # capture Kibana rule state or merge local rule profiles
 ├── sync.py                   # pull | push | update | publish
 ├── validate.py               # validate.py rules | validate.py telemetry
@@ -163,7 +163,7 @@ detection-tooling/
 ├── docs/                     # this documentation
 ├── profiles/
 │   └── example.yml           # annotated profile template
-├── detection_tooling/        # shared code used by the scripts
+├── ferry_rules/              # shared code used by the scripts
 │   ├── cli.py                # common options, .env loading, error handling
 │   ├── config.py             # environment config loading
 │   ├── profiles.py           # profile format, validation and application

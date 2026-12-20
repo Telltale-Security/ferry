@@ -10,10 +10,10 @@ from unittest.mock import patch
 
 import yaml
 
-from detection_tooling import ToolError, cli, fleet
-from detection_tooling.commands import build_profile
-from detection_tooling.profiles import apply_profile, load_profile, profile_enabled_states
-from detection_tooling.rules import LocalRule
+from ferry_rules import ToolError, cli, fleet
+from ferry_rules.commands import build_profile
+from ferry_rules.profiles import apply_profile, load_profile, profile_enabled_states
+from ferry_rules.rules import LocalRule
 from tests.core.test_fleet import FakeFleet, agent, integration
 
 RULES = {

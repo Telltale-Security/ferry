@@ -5,9 +5,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from detection_tooling import ToolError, config as config_module
-from detection_tooling.config import load_config
-from detection_tooling.workspace import Workspace
+from ferry_rules import ToolError, config as config_module
+from ferry_rules.config import load_config
+from ferry_rules.workspace import Workspace
 
 
 class ConfigTests(unittest.TestCase):

@@ -1,7 +1,7 @@
 import re
 import unittest
 
-from detection_tooling.diff import describe_change
+from ferry_rules.diff import describe_change
 
 
 class DescribeChangeTests(unittest.TestCase):

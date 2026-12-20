@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from kibana import Kibana, RuleResource
 
-from detection_tooling import ToolError, elastic
+from ferry_rules import ToolError, elastic
 
 
 def kibana():

@@ -6,13 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from detection_tooling.build import build_profile_from_states
-from detection_tooling.profiles import apply_profile
-from detection_tooling.telemetry import (
+from ferry_rules.build import build_profile_from_states
+from ferry_rules.profiles import apply_profile
+from ferry_rules.telemetry import (
     FieldTelemetryCheck, RuleTelemetryCheck, TelemetrySettings, TelemetryStats,
     summarize, validate_telemetry,
 )
-from detection_tooling.telemetry_cache import MappingCache
+from ferry_rules.telemetry_cache import MappingCache
 
 
 class BuildLibraryTests(unittest.TestCase):

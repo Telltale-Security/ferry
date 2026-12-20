@@ -23,18 +23,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from detection_tooling import ToolError
-from detection_tooling.cli import add_common_arguments, add_workspace_argument, load, resolve_cli_path, run, selected_profile, workspace_for
-from detection_tooling.config import Config, load_config
-from detection_tooling.diff import describe_change
-from detection_tooling import exceptions as exception_sync
-from detection_tooling import fleet as fleet_sync
-from detection_tooling import rule_settings
-from detection_tooling.fleet_client import fleet_client
-from detection_tooling import ml_jobs
-from detection_tooling.ml_client import ml_client
-from detection_tooling import upstream
-from detection_tooling.elastic import (
+from ferry_rules import ToolError
+from ferry_rules.cli import add_common_arguments, add_workspace_argument, load, resolve_cli_path, run, selected_profile, workspace_for
+from ferry_rules.config import Config, load_config
+from ferry_rules.diff import describe_change
+from ferry_rules import exceptions as exception_sync
+from ferry_rules import fleet as fleet_sync
+from ferry_rules import rule_settings
+from ferry_rules.fleet_client import fleet_client
+from ferry_rules import ml_jobs
+from ferry_rules.ml_client import ml_client
+from ferry_rules import upstream
+from ferry_rules.elastic import (
     export_custom_rules,
     fetch_rules,
     import_rules,
@@ -42,12 +42,12 @@ from detection_tooling.elastic import (
     kibana_target,
     set_enabled,
 )
-from detection_tooling.profiles import apply_profile, is_enabled, load_profile, profile_tracked_states
-from detection_tooling.review import (
+from ferry_rules.profiles import apply_profile, is_enabled, load_profile, profile_tracked_states
+from ferry_rules.review import (
     CYAN, DEFAULT_CHANGELOG_DIR, DIM, GREEN, RED, YELLOW,
     Tee, is_interactive, open_changelog, paint, show_changelog, supports_color,
 )
-from detection_tooling.rules import LocalRule, changed_fields, differences, load_rules, payloads, schema_error
+from ferry_rules.rules import LocalRule, changed_fields, differences, load_rules, payloads, schema_error
 
 LIST_LIMIT = 20
 SECTION_COLORS = {"Create": GREEN, "Update": YELLOW, "Enable": GREEN, "Disable": RED}
