@@ -6,6 +6,8 @@ APIs listed in [docs/library.md](docs/library.md) and profile schema version 1
 
 ## Unreleased
 
+## 2.0.0 - 2026-12-20
+
 ### Changed
 
 - The project is now called Ferry and is released under the MIT License. This
