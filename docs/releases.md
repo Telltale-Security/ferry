@@ -33,16 +33,23 @@ bootstrap, installs that checkout's declared Python packages, and runs
 `tests/elastic`. It never moves a pin. These tests need Git/network access to
 the configured upstream source, but do not access a live Kibana cluster.
 
-`.github/workflows/release.yml` runs only when a `v*` tag is pushed. It checks
-that the tag equals `v` plus `__version__`, runs the core tests, builds an sdist
-and a wheel, and tests importing the installed wheel outside the checkout.
-It then attaches both distributions to a GitHub Release. The tag must already
+`.github/workflows/release.yml` runs only when a `v*` tag is pushed. Its
+`build` job, which has a read-only token, checks that the tag equals `v` plus
+`__version__`, runs the core tests, builds an sdist and a wheel, and tests
+importing the installed wheel outside the checkout. A separate `publish` job
+then attaches both distributions to a GitHub Release. Only `publish` can write
+to the repository, and it runs no project code or third-party Python packages:
+it downloads the built distributions and calls `gh`. The tag must already
 exist remotely; the release step uses `gh release create --verify-tag` and
 never creates a tag. Tags containing a prerelease suffix create prereleases.
 
-The workflows use the official [checkout](https://github.com/actions/checkout)
-and [setup-python](https://github.com/actions/setup-python) actions. Release
-creation follows the [GitHub CLI documentation](https://cli.github.com/manual/gh_release_create).
+The workflows use the official [checkout](https://github.com/actions/checkout),
+[setup-python](https://github.com/actions/setup-python),
+[upload-artifact](https://github.com/actions/upload-artifact) and
+[download-artifact](https://github.com/actions/download-artifact) actions,
+pinned to full commit SHAs with the version in a comment. To update one, look
+up the new release's commit and replace both. Release creation follows the
+[GitHub CLI documentation](https://cli.github.com/manual/gh_release_create).
 
 ## Preparing a release
 
@@ -71,16 +78,16 @@ are not overwritten automatically.
 
 ## Installing a pinned version
 
-Install from an authenticated Git checkout at a published tag:
+Install from Git at a published tag:
 
 ```bash
-python -m pip install 'detection-tooling @ git+ssh://git@github.com/Telltale-Security/ferry.git@v1.0.0'
+python -m pip install 'detection-tooling @ git+https://github.com/Telltale-Security/ferry.git@v1.0.0'
 ```
 
 For CLI use, request the extra:
 
 ```bash
-python -m pip install 'detection-tooling[cli] @ git+ssh://git@github.com/Telltale-Security/ferry.git@v1.0.0'
+python -m pip install 'detection-tooling[cli] @ git+https://github.com/Telltale-Security/ferry.git@v1.0.0'
 ```
 
 Or download the wheel attached to a published release and install it locally:

@@ -356,3 +356,13 @@ The rebuild can touch many lines, so review the diff before committing.
 Running plain `python build_profile.py` while the profile exists asks which of
 the two you want, and suggests `--update` once a push has recorded the
 installation.
+
+## License
+
+detection-tooling is released under the [MIT License](LICENSE).
+
+It downloads and uses Elastic's
+[detection-rules](https://github.com/elastic/detection-rules), which Elastic
+publishes under its own license. That license, not this one, covers Elastic's
+rules and library, including copies the tooling places in your rules
+repository or an air-gapped bundle.

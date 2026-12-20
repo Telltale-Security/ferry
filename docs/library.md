@@ -4,7 +4,7 @@ Install the base package to reuse profile building, grouping and telemetry in
 an application without an Elastic SDK or detection-rules checkout:
 
 ```bash
-python -m pip install "detection-tooling @ git+ssh://git@github.com/Telltale-Security/ferry.git@v1.0.0"
+python -m pip install "detection-tooling @ git+https://github.com/Telltale-Security/ferry.git@v1.0.0"
 ```
 
 The tag example applies once that release is published. A local checkout can be

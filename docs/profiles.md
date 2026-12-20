@@ -95,7 +95,8 @@ in Kibana; see [Settings changed in Kibana](#settings-changed-in-kibana).
 
 Profiles are validated strictly. Unknown keys or conditions, empty `where`
 clauses and wrongly typed values are errors rather than being skipped, so a
-typo can't silently change what gets pushed. Other applications can read and write the same files.
+typo can't silently change what gets pushed. Applications that use the
+[library API](library.md) accept the same files.
 
 ## Using a profile
 
